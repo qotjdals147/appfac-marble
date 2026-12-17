@@ -748,7 +748,11 @@ function tilesHTML(state, cur, pick) {
     const arrived = ANIM.highlight === t.i ? ' arrived' : '';
     const tokens = state.players.filter((p) => !p.bankrupt && p.pos === t.i).map((p) => tokenHTML(p, cur && p.id === cur.id, hopping && p.id === ANIM.pid)).join('');
     if (t.kind === 'corner') {
-      parts.push(`<div class="tile corner corner-${t.variant}${here}${arrived}${wp}" data-tile="${t.i}" style="${area}"><span class="c-emoji">${t.emoji}</span><b class="c-name">${t.name}</b><span class="c-sub">${t.sub}</span>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
+      const pot = Math.max(0, Math.round(state.dinnerPot || 0));
+      const sub = t.variant === 'dinner'
+        ? `<span class="c-pot${pot > 0 ? ' on' : ''}" title="회식비 적립금 ${won(pot)}">${pot > 0 ? won(pot) : '0원'}</span>`
+        : `<span class="c-sub">${t.sub}</span>`;
+      parts.push(`<div class="tile corner corner-${t.variant}${here}${arrived}${wp}" data-tile="${t.i}" style="${area}"><span class="c-emoji">${t.emoji}</span><b class="c-name">${t.name}</b>${sub}${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
     } else if (t.kind === 'special') {
       parts.push(`<div class="tile special sp-${t.variant}${here}${arrived}${wp}" data-tile="${t.i}" style="${area}"><span class="s-emoji">${t.emoji}</span><b class="s-name">${t.name}</b>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
     } else if (t.kind === 'card') {
@@ -869,7 +873,7 @@ const ANIM = {
   timers: [], noticeTimer: null, guard: null, lastRollSeq: 0, lastWarpSeq: 0, lastDoubleKey: '',
 };
 // 보드 칸 변화 연출 — 매입·건설 직후 해당 칸이 아래에서 위로 톡 솟아오르는 pop-build
-const FX = { pop: null, popTimer: null, boardMap: null, cash: null, logLen: 0, ids: '' };
+const FX = { pop: null, popTimer: null, boardMap: null, cash: null, pot: null, logLen: 0, ids: '' };
 
 function timings() {
   return FAST
@@ -903,7 +907,7 @@ function resetAnim() {
     badge: null, notice: null, highlight: null, lastRollSeq: 0, lastDoubleKey: '',
   });
   S.autoEnd.key = ''; S.autoEnd.doneKey = '';
-  FX.pop = null; FX.boardMap = null;
+  FX.pop = null; FX.boardMap = null; FX.pot = null;
   if (FX.popTimer) { clearTimeout(FX.popTimer); FX.popTimer = null; }
   const b = document.getElementById('fxBadge'); if (b) { b.dataset.key = ''; b.innerHTML = ''; }
   const n = document.getElementById('fxNotice'); if (n) { n.dataset.key = ''; n.innerHTML = ''; }
@@ -914,10 +918,18 @@ function rnd6() { return 1 + Math.floor(Math.random() * 6); }
 // 연출 중에는 화면이 '직전 프레임'을 그린다 — 엔진 상태는 이미 도착 결과다
 function viewGameState(st) {
   if (!ANIM.busy || !ANIM.pid) return st;
-  const players = st.players.map((p) => (p.id === ANIM.pid ? { ...p, pos: ANIM.pos != null ? ANIM.pos : p.pos } : p));
+  const prevCash = FX.cash;
+  // 말이 아직 이동 중이면 현금 숫자도 도착 전 값으로 유지한다 (도착 연출이 끝난 뒤 새 금액 + ±금액 표시가 함께 뜬다)
+  const players = st.players.map((p) => {
+    let q = (p.id === ANIM.pid) ? { ...p, pos: ANIM.pos != null ? ANIM.pos : p.pos } : p;
+    if (prevCash && prevCash[p.id] != null && prevCash[p.id] !== p.cash) q = { ...q, cash: prevCash[p.id] };
+    return q;
+  });
   const idx = players.findIndex((p) => p.id === ANIM.pid);
   return {
     ...st, players,
+    // 회식비 적립금도 도착 전 값으로 — 이동이 끝난 뒤에만 보드 칸 금액이 올라간다
+    dinnerPot: FX.pot != null ? FX.pot : st.dinnerPot,
     turn: idx >= 0 ? idx : st.turn,
     turnCount: ANIM.turnCount || st.turnCount,
     dice: ANIM.dice || st.dice,
@@ -1786,6 +1798,7 @@ function moneyReasonOf(logs, amt) {
   return { label, place: paren ? paren[1] : '' };
 }
 function trackMoneyFlow(state) {
+  FX.pot = state.dinnerPot || 0; // 연출 중에는 이 값(직전 적립금)으로 보드를 그린다
   const now = {};
   for (const p of state.players || []) now[p.id] = p.cash || 0;
   const prev = FX.cash;
@@ -1964,8 +1977,8 @@ function renderGame() {
   if (!st.rollSeq && !st.lastRoll) ANIM.lastRollSeq = 0;
   dbg('rg busy=' + ANIM.busy, 'seq=' + (st.lastRoll && st.lastRoll.seq), 'last=' + ANIM.lastRollSeq, 'ph=' + st.phase, 'turn=' + st.turn, 'tc=' + st.turnCount);
   if (ANIM.busy) return; // 연출이 끝나면 renderGame 이 다시 불린다
-  trackBoardPop(st);
-  trackMoneyFlow(st);
+  // 주사위·워프 연출이 시작될 차례면 먼저 연출(도착 강조)까지 끝낸다. 돈 흐름·보드 팝은
+  // 연출이 끝나 busy=false 로 renderGame 이 다시 불릴 때 — 즉 말이 목적지 칸에 도착한 뒤에만 띄운다.
   if (st.status === 'playing' && st.lastRoll && st.lastRoll.seq !== ANIM.lastRollSeq) {
     ANIM.lastRollSeq = st.lastRoll.seq;
     playRollAnimation(ctx, st.lastRoll);
@@ -1976,6 +1989,8 @@ function renderGame() {
     playWarpAnimation(ctx, st.lastWarp);
     return;
   }
+  trackBoardPop(st);
+  trackMoneyFlow(st);
   paintGame(ctx);
   renderDecision(ctx);
   scheduleFollowUps(ctx);
@@ -2406,7 +2421,7 @@ function init() {
 }
 
 window.AppFacMarble = {
-  version: '1.4.0',
+  version: '1.5.0',
   state: () => { const c = activeGame(); return c ? c.state : null; },
   profile: () => S.profile,
   api: API,

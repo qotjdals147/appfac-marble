@@ -123,6 +123,29 @@
 .corner-overtime .c-sub { opacity: .78; }
 .corner-train { background: linear-gradient(160deg, #E4F3FF, #C1E2FF); color: #0B4A8F; border-top-left-radius: calc(var(--bw) * .036); }
 .corner-dinner { background: linear-gradient(160deg, #FFEBD6, #FFD2A5); color: #7A3B00; border-top-right-radius: calc(var(--bw) * .036); }
+/* 회식비 적립금 — 보드만 보고도 얼마 쏍였는지 보이게 칸 안에 금액 배지 */
+.c-pot {
+  display: block;
+  max-width: 100%;
+  padding: calc(var(--ts) * .015) calc(var(--ts) * .05);
+  border-radius: 999px;
+  font-size: calc(var(--ts) * .145);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.04em;
+  line-height: 1.05;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #8A5A2B;
+  background: rgba(255, 255, 255, .55);
+  box-shadow: inset 0 0 0 1px rgba(122, 59, 0, .14);
+}
+.c-pot.on {
+  color: #FFFFFF;
+  background: linear-gradient(160deg, #F08C00, #E8590C);
+  box-shadow: 0 1px 2px rgba(122, 59, 0, .28);
+}
 
 /* ── 특수 칸 (랜덤 카드 ×4 · 세금 납부 ×2) ── */
 .special {
