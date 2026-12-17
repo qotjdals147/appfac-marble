@@ -48,6 +48,23 @@ def wait_sel(page, sel, timeout=8.0):
     return None
 
 
+def need(page, sel, timeout=12.0):
+    el = wait_sel(page, sel, timeout)
+    if el is None:
+        try:
+            st = state(page)
+            print('DEBUG need failed:', sel)
+            print(' state:', json.dumps({k: st.get(k) for k in ('turn', 'turnCount', 'phase', 'pending', 'dice', 'rollSeq', 'status')}, ensure_ascii=False)[:400])
+            print(' players:', [(p['id'][-4:], p['pos'], p['cash'], p['props']) for p in st.get('players', [])])
+            print(' anim:', page.evaluate('window.AppFacMarble.anim && window.AppFacMarble.anim()'))
+            print(' decisionRoot:', page.locator('#decisionRoot').inner_html()[:300])
+            print(' view-game hidden?', page.locator('#view-game').get_attribute('class'))
+        except Exception as e:
+            print(' debug err', e)
+        raise RuntimeError('need failed: ' + sel)
+    return el
+
+
 def mk(browser, vp, dpr=1):
     ctx = browser.new_context(viewport=vp, device_scale_factor=dpr, locale='ko-KR')
     page = ctx.new_page()
@@ -106,6 +123,7 @@ def drive_turn(page, pass_buy=False, max_iter=70):
         if ph == 'idle':
             btn = wait_sel(page, '[data-act="roll"]:visible:not([disabled])', 6)
             if not btn:
+                print('DEBUG no roll button', state(page)['phase'], page.evaluate('window.AppFacMarble.anim().busy'))
                 page.wait_for_timeout(120); continue
             seq0 = st.get('rollSeq') or 0
             btn.click()
@@ -118,14 +136,14 @@ def drive_turn(page, pass_buy=False, max_iter=70):
             wait_state(page, moved, 12)
             return state(page), manual_end
         elif ph == 'buy':
-            wait_sel(page, '#decisionRoot [data-act="pass"]', 12)
+            need(page, '#decisionRoot [data-act="pass"]')
             if pass_buy or not page.locator('#decisionRoot [data-act="buy"]:not([disabled])').count():
                 page.locator('#decisionRoot [data-act="pass"]').first.click()
             else:
                 page.locator('#decisionRoot [data-act="buy"]:not([disabled])').first.click()
             wait_state(page, lambda s: moved(s) or s['phase'] != 'buy', 8)
         elif ph == 'build':
-            wait_sel(page, '#decisionRoot [data-act="build_pass"]', 12)
+            need(page, '#decisionRoot [data-act="build_pass"]')
             b = page.locator('#decisionRoot [data-act="build_to"]:not([disabled])')
             if pass_buy or not b.count():
                 page.locator('#decisionRoot [data-act="build_pass"]').first.click()
@@ -133,22 +151,22 @@ def drive_turn(page, pass_buy=False, max_iter=70):
                 b.first.click()
             wait_state(page, lambda s: moved(s) or s['phase'] != 'build', 8)
         elif ph == 'toll':
-            wait_sel(page, '#decisionRoot [data-act="pay_toll"]', 12)
+            need(page, '#decisionRoot [data-act="pay_toll"]')
             if page.locator('#decisionRoot [data-act="use_skip"]').count():
                 page.locator('#decisionRoot [data-act="use_skip"]').first.click()
             else:
                 page.locator('#decisionRoot [data-act="pay_toll"]').first.click()
             wait_state(page, lambda s: moved(s) or s['phase'] != 'toll', 8)
         elif ph == 'warp':
-            wait_sel(page, '#decisionRoot .warp-btn', 12)
+            need(page, '#decisionRoot .warp-btn')
             page.locator('#decisionRoot .warp-btn').first.click()
             wait_state(page, lambda s: moved(s) or s['phase'] != 'warp', 8)
         elif ph == 'card':
-            wait_sel(page, '#decisionRoot [data-act="card_ok"]', 12)
+            need(page, '#decisionRoot [data-act="card_ok"]')
             page.locator('#decisionRoot [data-act="card_ok"]').first.click()
             wait_state(page, lambda s: moved(s) or s['phase'] != 'card', 8)
         elif ph == 'debt':
-            wait_sel(page, '#decisionRoot [data-act="debt_pay"]', 12)
+            need(page, '#decisionRoot [data-act="debt_pay"]')
             pay = page.locator('#decisionRoot [data-act="debt_pay"]:not([disabled])')
             if pay.count():
                 pay.first.click()

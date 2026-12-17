@@ -840,7 +840,7 @@ function iControl(ctx, cur) { return ctx.online ? (cur && cur.id === ctx.myId) :
 const ANIM = {
   busy: false, seq: 0, stage: '', pid: null, pos: null, turnCount: 0,
   dice: null, rolling: false, settle: false, badge: null, notice: null, highlight: null,
-  timers: [], noticeTimer: null, lastRollSeq: 0, lastDoubleKey: '',
+  timers: [], noticeTimer: null, guard: null, lastRollSeq: 0, lastDoubleKey: '',
 };
 
 function timings() {
@@ -856,6 +856,7 @@ function clearAnimTimers() {
   ANIM.timers = [];
   clearTimeout(ANIM.noticeTimer);
   ANIM.noticeTimer = null;
+  if (ANIM.guard) { clearTimeout(ANIM.guard); ANIM.guard = null; }
 }
 function cancelAutoEnd() { clearTimeout(S.autoEnd.timer); S.autoEnd.timer = null; }
 function resetAnim() {
@@ -935,6 +936,14 @@ async function playRollAnimation(ctx, roll) {
   const roller = st.players.find((p) => p.id === roll.pid);
   if (!roller) { paintGame(ctx); return; }
   ANIM.busy = true;
+  // 안전장치 — 탭 지연 등으로 타이머가 끊겨도 연출이 영원히 잠기지 않게 최대 시간 뒤 강제 종료
+  ANIM.guard = setTimeout(() => {
+    if (ANIM.seq === token && ANIM.busy) {
+      ANIM.busy = false; ANIM.stage = ''; ANIM.pid = null; ANIM.rolling = false; ANIM.settle = false;
+      ANIM.badge = null; ANIM.highlight = null; ANIM.pos = null; ANIM.dice = null;
+      renderGame();
+    }
+  }, Math.max(1600, T.roll + T.badge + T.step * 16 + T.highlight + 900));
   ANIM.stage = 'roll';
   ANIM.pid = roll.pid;
   ANIM.pos = roll.from;
