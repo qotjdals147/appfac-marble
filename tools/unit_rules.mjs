@@ -3,6 +3,7 @@
 import {
   createGame, applyAction, aiChooseAction, CARDS,
   LOAN_MIN, LOAN_MAX, LOAN_TURNS, AFK_MS, markAfk, costOf, valueOf, sellValue, sellBuildingValue, tollOf, ownsTile, TILES,
+  START_CASH, TOLL_RATE,
 } from '../worker/src/rules.js';
 
 let fails = 0;
@@ -32,15 +33,15 @@ function newGame2() {
   ok('0단계 땅 매입가 = price*0.5', costOf(1, 0) === Math.round(P * 0.5), costOf(1, 0));
   ok('1~3단계 건설비 (0.5/0.5/1.0 P)', costOf(1, 1) === Math.round(P * 0.5) && costOf(1, 2) === Math.round(P * 0.5) && costOf(1, 3) === Math.round(P * 1.0),
     `${costOf(1, 1)}/${costOf(1, 2)}/${costOf(1, 3)}`);
-  ok('통행료 0단계 12% · 1단계 45% · 2단계 100% · 3단계 200%',
-    tollOf(1, 0, false) === Math.round(P * 0.12) && tollOf(1, 1, false) === Math.round(P * 0.45) && tollOf(1, 2, false) === Math.round(P * 1.00) && tollOf(1, 3, false) === Math.round(P * 2.00),
+  ok('통행료 0단계 20% · 1단계 80% · 2단계 175% · 3단계 320%',
+    tollOf(1, 0, false) === Math.round(P * 0.20) && tollOf(1, 1, false) === Math.round(P * 0.80) && tollOf(1, 2, false) === Math.round(P * 1.75) && tollOf(1, 3, false) === Math.round(P * 3.20),
     [tollOf(1, 0, false), tollOf(1, 1, false), tollOf(1, 2, false), tollOf(1, 3, false)].join('/'));
-  ok('통행료 실액 (성수동 280 → 34/126/280/560)',
-    tollOf(1, 0, false) === 34 && tollOf(1, 1, false) === 126 && tollOf(1, 2, false) === 280 && tollOf(1, 3, false) === 560,
+  ok('통행료 실액 (성수동 280 → 56/224/490/896)',
+    tollOf(1, 0, false) === 56 && tollOf(1, 1, false) === 224 && tollOf(1, 2, false) === 490 && tollOf(1, 3, false) === 896,
     [tollOf(1, 0, false), tollOf(1, 1, false), tollOf(1, 2, false), tollOf(1, 3, false)].join('/'));
-  ok('독점 시 통행료 2배 (0단계 포함 · 반올림 없이 떨어지는 칸)', tollOf(25, 0, false) === 18 && tollOf(25, 0, true) === 36 && tollOf(25, 0, true) === tollOf(25, 0, false) * 2,
+  ok('독점 시 통행료 2배 (0단계 포함 · 반올림 없이 떨어지는 칸)', tollOf(25, 0, false) === 30 && tollOf(25, 0, true) === 60 && tollOf(25, 0, true) === tollOf(25, 0, false) * 2,
     `${tollOf(25, 0, false)}/${tollOf(25, 0, true)}`);
-  ok('3단계 독점 통행료 = 가격의 4배 (강남 400 → 1,600)', tollOf(17, 3, true) === 1600, tollOf(17, 3, true));
+  ok('3단계 독점 통행료 = 가격의 6.4배 (강남 400 → 2,560)', tollOf(17, 3, true) === 2560, tollOf(17, 3, true));
 }
 
 // ── 1) lastRoll 연출 기록 ──
@@ -62,7 +63,7 @@ function newGame2() {
   applyAction(st, 'p1', { type: 'roll' });
   restore();
   const rBuy = applyAction(st, 'p1', { type: 'buy' });
-  ok('땅만 매입 → props=0 (소유)', rBuy.ok && st.players[0].props[3] === 0 && ownsTile(st.players[0], 3) && st.players[0].cash === 1000 - costOf(3, 0),
+  ok('땅만 매입 → props=0 (소유)', rBuy.ok && st.players[0].props[3] === 0 && ownsTile(st.players[0], 3) && st.players[0].cash === START_CASH - costOf(3, 0),
     `prop=${st.players[0].props[3]} cash=${st.players[0].cash}`);
   ok('땅 매입 후 소유자 조회', st.players.find((p) => ownsTile(p, 3)).id === 'p1');
   ok('0단계는 매입 후 end (건설 액션 대기)', st.phase === 'end');
@@ -85,7 +86,7 @@ function newGame2() {
   ok('내 땅 재도착 → 건설 모달(phase build)', st.phase === 'build' && st.pending.tile === 3 && st.players[0].pos === 3, `${st.phase} tile=${st.pending && st.pending.tile}`);
   const rBuild = applyAction(st, 'p1', { type: 'build' });
   ok('재도착 1단계 건설 (0→1)', rBuild.ok && st.players[0].props[3] === 1 && st.phase !== 'build', `lv=${st.players[0].props[3]} phase=${st.phase}`);
-  ok('1단계 통행료 상향', tollOf(3, 1, false) === Math.round(TILES[3].price * 0.45));
+  ok('1단계 통행료 상향', tollOf(3, 1, false) === Math.round(TILES[3].price * TOLL_RATE[1]));
   // 건물만 매각 1→0
   if (st.phase === 'end') endTurn(st, 'p1');
   if (st.turn !== 0) { endTurn(st, 'p2'); }
@@ -209,11 +210,11 @@ function newGame2() {
 {
   const st = newGame2();
   const r1 = applyAction(st, 'p1', { type: 'loan_take', amount: 300 });
-  ok('대출 성공', r1.ok && st.players[0].cash === 1300 && st.players[0].loan === 300 && st.players[0].loanTurns === LOAN_TURNS && st.players[0].loanUsed === true);
+  ok('대출 성공', r1.ok && st.players[0].cash === START_CASH + 300 && st.players[0].loan === 300 && st.players[0].loanTurns === LOAN_TURNS && st.players[0].loanUsed === true);
   const r2 = applyAction(st, 'p1', { type: 'loan_take', amount: 300 });
   ok('대출 재시도 거부 (1판 1회)', !r2.ok);
   const r3 = applyAction(st, 'p1', { type: 'loan_repay' });
-  ok('조기 상환', r3.ok && st.players[0].cash === 1000 && st.players[0].loan === 0 && st.players[0].loanUsed === true);
+  ok('조기 상환', r3.ok && st.players[0].cash === START_CASH && st.players[0].loan === 0 && st.players[0].loanUsed === true);
   const r4 = applyAction(st, 'p1', { type: 'loan_take', amount: 300 });
   ok('상환 후 재대출 불가', !r4.ok);
 }
@@ -327,7 +328,7 @@ function newGame2() {
   const st2 = newGame2();
   ok('대출 금액 10만 미만 거부', !applyAction(st2, 'p1', { type: 'loan_take', amount: 5 }).ok);
   ok('대출 금액 1,000만 초과 거부', !applyAction(st2, 'p1', { type: 'loan_take', amount: 1200 }).ok);
-  ok('대출 금액 문자열 숫자 허용 (85 → ₩85만)', applyAction(st2, 'p1', { type: 'loan_take', amount: '85' }).ok && st2.players[0].loan === 85 && st2.players[0].cash === 1085,
+  ok('대출 금액 문자열 숫자 허용 (85 → ₩85만)', applyAction(st2, 'p1', { type: 'loan_take', amount: '85' }).ok && st2.players[0].loan === 85 && st2.players[0].cash === START_CASH + 85,
     `loan=${st2.players[0].loan} cash=${st2.players[0].cash}`);
 }
 
@@ -416,7 +417,7 @@ function newGame2() {
 
 // ── 9) 랜덤 카드: 통행료 100% 면제권 · 50% 할인권 · 30% 할인권 ──
 {
-  const toll = tollOf(1, 3, false); // 성수동 3단계 560만
+  const toll = tollOf(1, 3, false); // 성수동 3단계 = 280 × 320% = 896만
   function tollState(kind, n, cash) {
     const st = newGame2();
     st.players[0].props[1] = 3;
@@ -431,7 +432,7 @@ function newGame2() {
     const st = tollState('skip100', 1, 100);
     const before = st.players[1].cash;
     const r = applyAction(st, 'p2', { type: 'use_skip', kind: 'skip100' });
-    ok('100% 면제권 → 통행료 0 (현금 그대로)', r.ok && st.players[1].cash === before && st.players[0].cash === 1000 && st.players[1].skip100 === 0,
+    ok('100% 면제권 → 통행료 0 (현금 그대로)', r.ok && st.players[1].cash === before && st.players[0].cash === START_CASH && st.players[1].skip100 === 0,
       `cash=${st.players[1].cash} owner=${st.players[0].cash} n=${st.players[1].skip100}`);
     ok('100% 면제 후 phase 종료', st.phase === 'end' || st.phase === 'idle', st.phase);
   }
@@ -440,15 +441,15 @@ function newGame2() {
     const before = st.players[1].cash;
     const pay = Math.round(toll * 0.5);
     const r = applyAction(st, 'p2', { type: 'use_skip', kind: 'skip50' });
-    ok('50% 할인권 → 절반만 납부', r.ok && pay === 280 && st.players[1].cash === before - pay && st.players[0].cash === 1000 + pay && st.players[1].skip50 === 0,
+    ok('50% 할인권 → 절반만 납부', r.ok && pay === Math.round(toll * 0.5) && st.players[1].cash === before - pay && st.players[0].cash === START_CASH + pay && st.players[1].skip50 === 0,
       `pay=${pay} cash=${st.players[1].cash}`);
   }
   {
-    const st = tollState('skip30', 1, 500);
+    const st = tollState('skip30', 1, 1000);
     const before = st.players[1].cash;
     const pay = Math.round(toll * 0.7);
     const r = applyAction(st, 'p2', { type: 'use_skip', kind: 'skip30' });
-    ok('30% 할인권 → 70%만 납부', r.ok && pay === 392 && st.players[1].cash === before - pay && st.players[0].cash === 1000 + pay,
+    ok('30% 할인권 → 70%만 납부', r.ok && pay === Math.round(toll * 0.7) && st.players[1].cash === before - pay && st.players[0].cash === START_CASH + pay,
       `pay=${pay} cash=${st.players[1].cash}`);
   }
   {
@@ -461,10 +462,10 @@ function newGame2() {
     // 카드를 쓰고도 남은 통행료를 낼 현금이 없으면 debt 진입 (카드는 소모)
     const st = tollState('skip50', 1, 10);
     const r = applyAction(st, 'p2', { type: 'use_skip', kind: 'skip50' });
-    ok('50% 사용 후 현금 부족 → debt 진입', r.ok && st.phase === 'debt' && st.pending.amount === 280 && st.pending.creditor === 'p1' && st.players[1].skip50 === 0,
+    ok('50% 사용 후 현금 부족 → debt 진입', r.ok && st.phase === 'debt' && st.pending.amount === Math.round(toll * 0.5) && st.pending.creditor === 'p1' && st.players[1].skip50 === 0,
       `${st.phase} ${JSON.stringify(st.pending)}`);
-    st.players[1].cash = 300;
-    ok('부족액 납부 후 종료', applyAction(st, 'p2', { type: 'debt_pay' }).ok && st.phase !== 'debt' && st.players[0].cash === 1280);
+    st.players[1].cash = 600;
+    ok('부족액 납부 후 종료', applyAction(st, 'p2', { type: 'debt_pay' }).ok && st.phase !== 'debt' && st.players[0].cash === START_CASH + Math.round(toll * 0.5));
   }
   {
     // AI: 현금 부족하면 큰 할인권부터, 현금이 넉넉하면 고액 통행료에만 쓴다

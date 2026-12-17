@@ -33,7 +33,7 @@ def main():
         p.on('pageerror', lambda e: errs.append('pageerror: ' + str(e)))
         p.goto(LIVE, wait_until='load')
         p.wait_for_timeout(900)
-        check('라이브 v1.6.0', p.evaluate('() => window.AppFacMarble && window.AppFacMarble.version') == '1.6.0',
+        check('라이브 v1.6.1', p.evaluate('() => window.AppFacMarble && window.AppFacMarble.version') == '1.6.1',
               p.evaluate('() => window.AppFacMarble && window.AppFacMarble.version'))
         p.fill('#nickInput', '성민')
         p.click('#btnLocal')
@@ -43,7 +43,7 @@ def main():
         p.click('#localGo')
         p.wait_for_timeout(600)
         p.evaluate("""() => { const st = window.AppFacMarble.state();
-            st.players.forEach((pl) => { pl.cash = 1000; pl.props = {}; pl.pos = 0; });
+            st.players.forEach((pl) => { pl.cash = 700; pl.props = {}; pl.pos = 0; });
             st.players[0].name = '성민'; st.players[1].name = '지우';
             st.players[1].props = { 3: 0 };
             st.turn = 0; st.phase = 'idle'; st.pending = null; st.lastDouble = false; st.status = 'playing';
@@ -78,7 +78,7 @@ def main():
             p.wait_for_timeout(60)
         check('라이브: 도착 후 돈 흐름 배너', banner)
         pot2 = p.evaluate("() => { const e = document.querySelector('#tilesLayer [data-tile=\"16\"] .c-pot'); return e ? e.textContent : ''; }")
-        check('라이브: 회식비 적립금 갱신(₩100만)', pot2 == '₩100만', pot2)
+        check('라이브: 회식비 적립금 갱신(₩70만)', pot2 == '₩70만', pot2)
         p.screenshot(path=str(OUT / 'marble-live-check.png'))
         check('라이브 콘솔 오류 0', len(errs) == 0, errs[:3])
         b.close()

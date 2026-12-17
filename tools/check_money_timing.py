@@ -149,7 +149,7 @@ def main():
         p.on('console', lambda m: errs.append(m.text) if m.type == 'error' and 'ERR_FAILED' not in m.text else None)
         p.on('pageerror', lambda e: errs.append('pageerror: ' + str(e)))
         base_setup = """() => { const st = window.AppFacMarble.state();
-            st.players.forEach((pl) => { pl.cash = 1000; pl.props = {}; pl.loan = 0; pl.loanTurns = 0; pl.loanUsed = false; pl.jail = 0; pl.pos = 0; });
+            st.players.forEach((pl) => { pl.cash = 700; pl.props = {}; pl.loan = 0; pl.loanTurns = 0; pl.loanUsed = false; pl.jail = 0; pl.pos = 0; });
             st.players[0].name = '성민'; st.players[1].name = '지우';
             st.players[1].props = { 3: 0, 17: 1 };  // 지우 땅(0단계 연남동 + 1단계 강남) — 소유자 이름 태그 확인용
             st.players[0].pos = POS0; st.players[1].pos = 20;
@@ -160,9 +160,9 @@ def main():
         # 1) 세금 칸(12) 자동 납부 — 9(명동)에서 3칸 → 12 세금 납부
         r1 = run_scenario(p, base_setup.replace('POS0', '9'), 1, 2, '세금')
         if r1:
-            check('세금: 현금 1000 → 900 (10%)', r1['cash1'][0] == 900, r1['cash1'])
+            check('세금: 현금 700 → 630 (10%)', r1['cash1'][0] == 630, r1['cash1'])
             check('회식비 칸: 이동 중에는 직전 적립금(0원)', r1['pots'] == ['0원'], r1['pots'])
-            check('회식비 칸: 도착 후 최신 적립금(₩100만) 반영', r1['pot_after'] == '₩100만', r1['pot_after'])
+            check('회식비 칸: 도착 후 최신 적립금(₩70만) 반영', r1['pot_after'] == '₩70만', r1['pot_after'])
             owner_tag = p.evaluate("() => { const el = document.querySelector('#tilesLayer [data-tile=\"3\"] .t-owner'); return el ? el.textContent : ''; }")
             check('소유 칸: 누구 땅인지 이름 표시(연남동 · 지우)', owner_tag == '지우', owner_tag)
             p.screenshot(path=str(OUT / 'marble-money-timing-fix.png'))
@@ -171,7 +171,7 @@ def main():
         # 2) 월급날 통과 — 30(황리단)에서 3칸 → 1(성수동), 0번 통과 월급 +200
         r2 = run_scenario(p, base_setup.replace('POS0', '30'), 2, 1, '월급')
         if r2:
-            check('월급: 1000 → 1200 (+200 통과 월급)', r2['cash1'][0] == 1200, r2['cash1'])
+            check('월급: 700 → 900 (+200 통과 월급)', r2['cash1'][0] == 900, r2['cash1'])
 
         # 3) AI가 랜덤 카드 칸에 도착 → 뽑은 사람(AI) 외 화면에 카드 공개 배너가 떴다가 3.3초 뒤 사라짐
         p.goto(BASE_SLOW, wait_until='load')
@@ -182,7 +182,7 @@ def main():
         p.click('#soloGo')
         p.wait_for_timeout(500)
         p.evaluate("""() => { const st = window.AppFacMarble.state();
-            st.players.forEach((pl) => { pl.cash = 1000; pl.props = {}; pl.jail = 0; pl.pos = 0; });
+            st.players.forEach((pl) => { pl.cash = 700; pl.props = {}; pl.jail = 0; pl.pos = 0; });
             st.players[0].pos = 20; st.players[1].pos = 12;
             st.players[1].props = { 3: 0 };
             st.turn = 1; st.phase = 'idle'; st.pending = null; st.lastDouble = false; st.doublesStreak = 0;
