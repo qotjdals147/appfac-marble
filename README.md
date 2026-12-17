@@ -97,5 +97,6 @@ python3 tools/e2e_live.py                                      # 라이브(pages
 
 - Worker: `cd worker && wrangler deploy` (Cloudflare API 토큰 필요 — 대시보드에서 임시 토큰을 만들어 볼트 `CF_API_TOKEN`으로 쓰고 배포 후 삭제)
 - Pages: `appfac-marble` 프로젝트를 대시보드 zip 직접 업로드로 배포(정적 파일만, `worker/`·`tools/`·README 제외)
+  - 대안(토큰에 `Cloudflare Pages: Edit` 권한이 있으면): `python3 tools/build_zip.py <zip>` → 압축을 정적 디렉터리에 풀고 `wrangler pages deploy <디렉터리> --project-name=appfac-marble --branch=main` (배포 URL·ID가 출력돼 확인이 쉽다)
 - `js/rules.js`를 고칠 때는 `worker/src/rules.js`를 고치고 `python3 tools/sync_rules.py` 실행
 - 애드센스 슬롯 2곳은 로비의 공개방 목록 아래와 게임 방법 안내 하단에 배치(게임 보드 화면에는 광고 없음). 미충전 슬롯은 자동 숨김.
