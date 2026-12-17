@@ -155,6 +155,10 @@ def drive_turn(page, pass_buy=False, max_iter=70):
             else:
                 b.first.click()
             wait_state(page, lambda s: moved(s) or s['phase'] != 'build', 8)
+        elif ph == 'invest':
+            need(page, '#decisionRoot [data-act="invest_pass"]')
+            page.locator('#decisionRoot [data-act="invest_pass"]').first.click()
+            wait_state(page, lambda s: moved(s) or s['phase'] != 'invest', 8)
         elif ph == 'toll':
             need(page, '#decisionRoot [data-act="pay_toll"]')
             if page.locator('#decisionRoot [data-act="use_skip"]').count():

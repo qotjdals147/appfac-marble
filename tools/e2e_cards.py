@@ -152,8 +152,9 @@ def mobile_case(browser):
     wait_sel(page, '#modalRoot .hand-cards', 3)
     check('보유함: 🃏 랜덤 카드 보유함 제목', '랜덤 카드' in page.locator('#modalRoot .m-kicker').inner_text())
     check('보유함: 🎒 보유 후 사용 · ⚡ 즉시 발동 배지 둘 다', page.locator('#modalRoot .timing-badge.keep').count() == 1 and page.locator('#modalRoot .timing-badge.instant').count() == 1)
-    check('보유함: 통행료 카드 3종 + 야근 면제권 = 4줄', page.locator('#modalRoot .hand-card').count() == 4,
+    check('보유함: 통행료 카드 3종 + 야근 면제권 + 인상 쿠폰 4종 = 8줄', page.locator('#modalRoot .hand-card').count() == 8,
           page.locator('#modalRoot .hand-card').count())
+    check('보유함: 📈 통행료 인상 쿠폰 배지', page.locator('#modalRoot .timing-badge.boost').count() == 1)
     hand_txt = page.locator('#modalRoot').inner_text()
     check('보유함: 100%·50%·30% 표기', '100%' in hand_txt and '50%' in hand_txt and '30%' in hand_txt)
     row50 = page.locator('#modalRoot .hand-card').nth(2).inner_text().replace('\n', ' ')
@@ -169,11 +170,11 @@ def mobile_case(browser):
     page.evaluate("""() => {
         const st = window.AppFacMarble.state();
         const me = st.players[0], foe = st.players[1];
-        me.skip100 = 1; me.skip50 = 2; me.skip30 = 1; me.cash = 300;
-        foe.props = { 17: 2 };   // 강남 2단계 → 통행료 400 (가격 400 × 2단계 100%)
+        me.skip100 = 1; me.skip50 = 2; me.skip30 = 1; me.cash = 1000;
+        foe.props = { 17: 2 }; foe.tollBoost = {};   // 강남 2단계 → 통행료 700 (가격 400 × 2단계 175%)
         me.pos = 17; me.phase = 'toll';
         st.turn = 0; st.phase = 'toll';
-        st.pending = { playerId: me.id, tile: 17, ownerId: foe.id, toll: 400 };
+        st.pending = { playerId: me.id, tile: 17, ownerId: foe.id, toll: 700 };
         st.currentCard = null;
         window.AppFacMarble.refresh();
     }""")
@@ -182,8 +183,8 @@ def mobile_case(browser):
     labels = [btns.nth(i).inner_text().replace('\n', ' ') for i in range(btns.count())]
     check('통행료 모달: 카드 버튼 3개', btns.count() == 3, btns.count())
     check('통행료 모달: 100% 면제권 버튼 (전액 면제)', any('100%' in l and '전액 면제' in l for l in labels), labels)
-    check('통행료 모달: 50% 할인권 버튼 (−₩200만)', any('50%' in l and '₩200만' in l for l in labels), labels)
-    check('통행료 모달: 30% 할인권 버튼 (−₩280만)', any('30%' in l and '₩280만' in l for l in labels), labels)
+    check('통행료 모달: 50% 할인권 버튼 (−₩350만)', any('50%' in l and '₩350만' in l for l in labels), labels)
+    check('통행료 모달: 30% 할인권 버튼 (−₩490만)', any('30%' in l and '₩490만' in l for l in labels), labels)
     check('통행료 모달: 납부 버튼 유지', page.locator('#decisionRoot [data-act="pay_toll"]').count() == 1)
     page.wait_for_timeout(150)
     page.screenshot(path=str(OUT / 'marble-toll-cards-m.png'))
@@ -195,7 +196,7 @@ def mobile_case(browser):
     st = state(page)
     me = st['players'][0]
     foe = st['players'][1]
-    check('50% 할인권 사용 → 절반(₩200만)만 납부', me['cash'] == 100 and foe['cash'] == 1200 and me['skip50'] == 1,
+    check('50% 할인권 사용 → 절반(₩350만)만 납부', me['cash'] == 650 and foe['cash'] == 1350 and me['skip50'] == 1,
           f"cash={me['cash']} foe={foe['cash']} n={me['skip50']}")
     check('50% 할인권 사용 후 턴 종료 단계', st['phase'] in ('end', 'idle'), st['phase'])
     check('랜덤 카드 콘솔 오류 0', len(errs) == 0, errs[:3])

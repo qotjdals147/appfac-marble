@@ -3,8 +3,9 @@ import {
   TILES, GROUPS, GROUP_ORDER, GROUP_TILES, MODES, AVATARS, PLAYER_COLORS, REACTIONS,
   LEVEL_NAMES, TOLL_RATE, START_CASH, SALARY, JAIL_FINE, JAIL_TURNS, SPEED_TURNS, THREE_COLOR_GOAL, MAX_PLAYERS, TILE_COUNT,
   LOAN_MIN, LOAN_MAX, LOAN_DEFAULT, LOAN_TURNS, CARDS, SKIP_RATE, SKIP_CARDS, POT_RATE,
-  costOf, valueOf, tollOf, sellValue, sellBuildingValue, won,
-  findPlayer, tileOwner, ownsGroup, groupOwner, groupOwnedCount, monopolyCount, totalAssets, propCount, rankedPlayers, currentPlayer,
+  TOLL_BOOST_CARDS, BOOST_KINDS,
+  costOf, valueOf, tollOf, tollFor, boostOf, investCostOf, sellValue, sellBuildingValue, won,
+  findPlayer, tileOwner, ownsTile, ownsGroup, groupOwner, groupOwnedCount, monopolyCount, totalAssets, propCount, rankedPlayers, currentPlayer,
   createGame, applyAction, aiChooseAction,
 } from './rules.js';
 
@@ -71,6 +72,7 @@ const S = {
   lastDecisionKey: '',
   lastQrUrl: '',
   pendingPassword: null,
+  boostPick: null,   // 통행료 인상 쿠폰 사용 — 보드에서 내 상권 칸을 고르는 모드 { kind }
   autoEnd: { key: '', doneKey: '', timer: null },
   serverSkew: 0,
 };
@@ -702,7 +704,10 @@ function activeGame() {
   return null;
 }
 
-function handCount(p) { return (p.releaseCards || 0) + (p.skip100 || 0) + (p.skip50 || 0) + (p.skip30 || 0); }
+function handCount(p) {
+  return (p.releaseCards || 0) + (p.skip100 || 0) + (p.skip50 || 0) + (p.skip30 || 0)
+    + BOOST_KINDS.reduce((n, k) => n + (p[k] || 0), 0);
+}
 function lvShort(lv) { return lv === 0 ? '땅' : `${lv}단계`; }
 function lvFull(lv) { return lv === 0 ? '땅 (건물 없음)' : `${lv}단계 ${LEVEL_NAMES[lv]}`; }
 
@@ -736,7 +741,7 @@ function tokenHTML(p, isCur, hop) {
   return `<span class="token ${isCur ? 'cur' : ''}${hop ? ' hop' : ''}" style="--tc:${p.color}" title="${esc(p.name)}">${p.avatar}</span>`;
 }
 
-function tilesHTML(state, cur, pick) {
+function tilesHTML(state, cur, pick, boostPick) {
   const parts = [];
   const hopping = ANIM.busy && ANIM.stage === 'move' && ANIM.pid;
   const pickable = pick && cur ? (i) => (i !== cur.pos ? ' warp-pick' : '') : () => '';
@@ -763,17 +768,22 @@ function tilesHTML(state, cur, pick) {
       const owner = tileOwner(state, t.i);
       const g = GROUPS[t.g];
       const popOn = !!(FX.pop && FX.pop.tile === t.i && Date.now() < FX.pop.until);
-      let cls = 'tile prop' + here + arrived + wp + (popOn ? ' pop-build' : '');
+      // 통행료 인상 쿠폰 사용 모드 — 내 상권 칸만 고를 수 있게 강조하고 나머지는 흐리게
+      const mineTile = !!(owner && cur && owner.id === cur.id);
+      const bp = boostPick ? (mineTile ? ' boost-pick' : ' boost-dim') : '';
+      let cls = 'tile prop' + here + arrived + wp + bp + (popOn ? ' pop-build' : '');
       let style = `${area}; --g:${g.color}`;
       let foot, ownerTag = '';
       if (owner) {
         const lv = owner.props[t.i];
+        const boost = boostOf(state, t.i);
         cls += ' owned';
         style += `; --o:${owner.color}`;
         const icons = Array.from({ length: lv }).map(() => `<svg class="bi"><use href="#b${lv}"/></svg>`).join('');
         const popDeco = popOn ? `<span class="t-pop-badge" aria-hidden="true">${popOn && FX.pop.kind === 'buy' ? owner.avatar : '+1'}</span><span class="t-pop-spark" aria-hidden="true">✨</span>` : '';
-        // 누구 땅인지 글자로 — 땅만 사 둔 0단계에도 칸 안에서 바로 보이게
-        ownerTag = `<span class="t-owner" title="${esc(owner.name)} 땅">${esc(owner.name)}</span>`;
+        // 누구 땅인지 소유자 색 뱃지로 — 땅만 사 둔 0단계에도 칸 안에서 바로 보이고,
+        // 통행료 인상률이 걸려 있으면 뱃지 옆에 +30% 처럼 함께 보여 준다
+        ownerTag = `<span class="t-badges"><span class="t-owner" title="${esc(owner.name)} 땅">${esc(owner.name)}</span>${boost > 0 ? `<span class="t-boost" title="통행료 +${boost}% 인상">+${boost}%</span>` : ''}</span>`;
         foot = `<div class="t-foot"><div class="t-icons">${icons}</div>${tokens ? `<div class="t-tokens">${tokens}</div>` : ''}</div>${popDeco}`;
       } else {
         foot = `<div class="t-foot"><span class="t-price">${t.price}만</span>${tokens ? `<div class="t-tokens">${tokens}</div>` : ''}</div>`;
@@ -793,8 +803,9 @@ function currentTileChipHTML(state, cur) {
     if (owner) {
       const lv = owner.props[t.i];
       const mono = ownsGroup(state, owner, t.g);
+      const boost = boostOf(state, t.i);
       ownBadge = `<span class="cc-own ${owner.id === cur.id ? 'mine' : ''}">${owner.avatar} ${lvShort(lv)}</span>`;
-      fee = `${mono ? '독점! ' : ''}통행료 <b>${won(tollOf(t.i, lv, mono))}</b>`;
+      fee = `${mono ? '독점! ' : ''}${boost > 0 ? `인상 +${boost}% ` : ''}통행료 <b>${won(tollFor(state, t.i))}</b>`;
     } else {
       fee = `매입가 <b>${won(costOf(t.i, 0))}</b>`;
     }
@@ -824,8 +835,9 @@ function currentTilePCHTML(state, cur) {
       const lv = owner.props[t.i];
       const mono = ownsGroup(state, owner, t.g);
       const mine = owner.id === cur.id;
+      const boost = boostOf(state, t.i);
       return `<div class="ct-name">${t.name} <span class="ti-own ${mine ? 'mine' : ''}">${owner.avatar} ${mine ? '내 상권' : owner.name + ' 상권'} · ${lvShort(lv)}</span></div>
-        <div class="ct-meta"><span class="ct-group"><i style="background:${g.color}"></i>${g.name} 그룹</span><span class="ct-lv">${LEVEL_NAMES[lv]}</span><span class="ct-fee">통행료 <b>${won(tollOf(t.i, lv, mono))}</b></span></div>`;
+        <div class="ct-meta"><span class="ct-group"><i style="background:${g.color}"></i>${g.name} 그룹</span><span class="ct-lv">${LEVEL_NAMES[lv]}</span>${boost > 0 ? `<span class="ct-boost">📈 +${boost}%</span>` : ''}<span class="ct-fee">통행료 <b>${won(tollFor(state, t.i))}</b></span></div>`;
     }
     return `<div class="ct-name">${t.name}</div>
       <div class="ct-meta"><span class="ct-group"><i style="background:${g.color}"></i>${g.name} 그룹</span><span class="ct-lv">주인 없음</span><span class="ct-fee">매입가 <b>${won(costOf(t.i, 0))}</b></span></div>`;
@@ -875,7 +887,7 @@ const ANIM = {
   timers: [], noticeTimer: null, guard: null, lastRollSeq: 0, lastWarpSeq: 0, lastDoubleKey: '',
 };
 // 보드 칸 변화 연출 — 매입·건설 직후 해당 칸이 아래에서 위로 톡 솟아오르는 pop-build
-const FX = { pop: null, popTimer: null, boardMap: null, cash: null, pot: null, logLen: 0, ids: '', cardKey: '' };
+const FX = { pop: null, popTimer: null, boardMap: null, cash: null, pot: null, logLen: 0, ids: '', cardKey: '', boostSeq: 0 };
 
 function timings() {
   return FAST
@@ -909,7 +921,7 @@ function resetAnim() {
     badge: null, notice: null, highlight: null, lastRollSeq: 0, lastDoubleKey: '',
   });
   S.autoEnd.key = ''; S.autoEnd.doneKey = '';
-  FX.pop = null; FX.boardMap = null; FX.pot = null; FX.cardKey = '';
+  FX.pop = null; FX.boardMap = null; FX.pot = null; FX.cardKey = ''; FX.boostSeq = 0;
   hideCardReveal();
   if (FX.popTimer) { clearTimeout(FX.popTimer); FX.popTimer = null; }
   const b = document.getElementById('fxBadge'); if (b) { b.dataset.key = ''; b.innerHTML = ''; }
@@ -1272,6 +1284,10 @@ function primaryBtnHTML(state, ctx, cur) {
     return `<button class="roll-btn" type="button" disabled><span class="em">⏳</span>${label}</button>`;
   }
   if (state.phase === 'idle') {
+    if (S.boostPick) {
+      const card = TOLL_BOOST_CARDS[S.boostPick.kind] || { name: '통행료 인상 쿠폰', pct: 0 };
+      return `<div class="boost-pick-hint"><span class="bph-main">📈 인상할 내 상권 칸을 눌러 주세요</span><span class="bph-sub">${esc(card.name)} · 통행료 +${card.pct}%</span></div><button class="boost-cancel" type="button" data-boost-cancel>취소</button>`;
+    }
     if (cur.jail > 0) return `<button class="roll-btn" type="button" data-act="roll"><span class="em">🎲</span>더블 도전 (탈출)</button>`;
     return `<button class="roll-btn" type="button" data-act="roll"><span class="em">🎲</span>주사위 굴리기</button>`;
   }
@@ -1465,6 +1481,7 @@ function renderDecision(ctx) {
   else if (kind === 'card') html = cardModalHTML(state);
   else if (kind === 'debt') html = debtModalHTML(state, cur);
   else if (kind === 'build') html = buildModalHTML(state, cur);
+  else if (kind === 'invest') html = investModalHTML(state, cur);
   if (kind === 'card') playSfx('card');
   if (kind === 'result') playSfx('win');
   // 모달을 만든 뒤에 키를 저장한다 — 생성 중 오류가 나도 모달이 영영 막히지 않게
@@ -1480,7 +1497,7 @@ function decisionKind(state, ctx) {
   if (cur.isAI) return null; // AI 차례에는 결정 모달을 띄우지 않는다
   if (cur.afk) return null;  // AI 대행 중인 사람에게도 모달 대신 중앙 '🤖 AI 대행 중' + 복귀 버튼만
   if (!iControl(ctx, cur)) return null;
-  if (state.phase === 'buy' || state.phase === 'toll' || state.phase === 'card' || state.phase === 'debt' || state.phase === 'build') return state.phase;
+  if (state.phase === 'buy' || state.phase === 'toll' || state.phase === 'card' || state.phase === 'debt' || state.phase === 'build' || state.phase === 'invest') return state.phase;
   return null;
 }
 
@@ -1524,7 +1541,8 @@ function tollModalHTML(state, cur) {
   if (!owner) return '';
   const lv = owner.props[tile];
   const mono = ownsGroup(state, owner, t.g);
-  const toll = tollOf(tile, lv, mono);
+  const boost = boostOf(state, tile);
+  const toll = tollFor(state, tile);
   const skipBtns = ['skip100', 'skip50', 'skip30'].map((kind) => {
     const n = cur[kind] || 0;
     if (n <= 0) return '';
@@ -1539,10 +1557,11 @@ function tollModalHTML(state, cur) {
       <span class="owner-chip" style="--pc:${owner.color}"><span class="oc-ava">${owner.avatar}</span><b>${esc(owner.name)}</b></span>
       <span class="lv-chip">${lvFull(lv)}</span>
       ${mono ? '<span class="mono-chip">독점 ×2</span>' : ''}
+      ${boost > 0 ? `<span class="boost-chip">📈 인상 +${boost}%</span>` : ''}
     </div>
     <div class="amount-cards">
       <div class="amt-card due"><span>통행료</span><b>-${won(toll)}</b></div>
-      <div class="amt-card"><span>통행료율</span><b>${Math.round(TOLL_RATE[lv] * 100)}%${mono ? ' ×2' : ''}</b></div>
+      <div class="amt-card"><span>통행료율</span><b>${Math.round(TOLL_RATE[lv] * 100)}%${mono ? ' ×2' : ''}${boost > 0 ? ' +' + boost + '%' : ''}</b></div>
     </div>
     ${cashLineHTML(cur, cur.cash < toll)}
     ${loanBoxHTML(cur, Math.max(0, toll - cur.cash))}
@@ -1647,13 +1666,19 @@ function resultModalHTML(state, ctx) {
   </div></div>`;
 }
 
-function handModalHTML(cur) {
+function handModalHTML(cur, state, ctx) {
+  const myTurn = !!(state && state.status === 'playing' && state.phase === 'idle' && cur && !cur.isAI && (!ctx || iControl(ctx, cur)));
+  const canBoost = myTurn && Object.keys(cur.props || {}).length > 0;
   const rows = [
     { icon: '🛌', name: '야근 면제권', kw: '야근지옥 탈출', n: cur.releaseCards || 0 },
     { icon: SKIP_CARDS.skip100.icon, name: SKIP_CARDS.skip100.name, kw: '통행료 전액 면제', n: cur.skip100 || 0 },
     { icon: SKIP_CARDS.skip50.icon, name: SKIP_CARDS.skip50.name, kw: '통행료 절반만 납부', n: cur.skip50 || 0 },
     { icon: SKIP_CARDS.skip30.icon, name: SKIP_CARDS.skip30.name, kw: '통행료 70%만 납부', n: cur.skip30 || 0 },
   ];
+  const boosts = BOOST_KINDS.map((k) => ({
+    key: k, icon: TOLL_BOOST_CARDS[k].icon, name: TOLL_BOOST_CARDS[k].name,
+    kw: `내 상권 1곳 통행료 +${TOLL_BOOST_CARDS[k].pct}%`, n: cur[k] || 0,
+  }));
   const instant = CARDS.filter((c) => (c.timing || 'instant') === 'instant');
   return `<div class="modal-overlay" data-ui="bg"><div class="modal narrow">
     <div class="m-top"><span class="m-kicker">🃏 랜덤 카드 보유함</span><button class="m-close" type="button" data-ui="close">✕</button></div>
@@ -1662,6 +1687,11 @@ function handModalHTML(cur) {
     <div class="hand-cards">
       ${rows.map((r) => `<div class="hand-card ${r.n ? '' : 'zero'}"><span class="hc-ic">${r.icon}</span><div><b>${r.name}</b><span class="hc-kw">${r.kw}</span></div><em class="hc-cnt">${r.n}장</em></div>`).join('')}
     </div>
+    <div class="hand-sec"><span class="timing-badge boost">📈 통행료 인상 쿠폰</span><span class="hand-note">내 차례에 상권 1곳을 골라 인상률을 누적합니다</span></div>
+    <div class="hand-cards hand-boosts">
+      ${boosts.map((r) => `<div class="hand-card ${r.n ? '' : 'zero'}"><span class="hc-ic">${r.icon}</span><div><b>${r.name}</b><span class="hc-kw">${r.kw}</span></div><em class="hc-cnt">${r.n}장</em>${r.n ? `<button class="hc-use" type="button" data-boost-use="${r.key}" ${canBoost ? '' : 'disabled'}>사용</button>` : ''}</div>`).join('')}
+    </div>
+    ${boosts.some((r) => r.n) && !canBoost ? '<div class="m-note">인상 쿠폰은 <b>내 차례에 주사위를 굴리기 전</b>, 내 상권이 있을 때 쓸 수 있습니다.</div>' : ''}
     <div class="hand-sec"><span class="timing-badge instant">⚡ 즉시 발동</span><span class="hand-note">뽑는 즉시 적용 · 보관되지 않음</span></div>
     <div class="hand-instant">${instant.map((c) => `<span class="hi-chip">${c.icon} ${c.title}</span>`).join('')}</div>
     <div class="m-actions"><button class="m-btn ghost" type="button" data-ui="close">닫기</button></div>
@@ -1679,12 +1709,13 @@ function propertyModalHTML(state, ctx, idx) {
     const hasOwner = !!owner;
     const lv = hasOwner ? owner.props[idx] : 0;
     const mono = owner ? ownsGroup(state, owner, t.g) : false;
+    const boost = hasOwner ? boostOf(state, idx) : 0;
     body += `<div class="m-title">${t.name} <span class="m-grp" style="margin-left:6px"><i style="background:${g.color}"></i>${g.name}</span></div>`;
     body += `<div class="owner-row">${hasOwner
-      ? `<span class="owner-chip" style="--pc:${owner.color}"><span class="oc-ava">${owner.avatar}</span><b>${esc(owner.name)}</b></span><span class="lv-chip">${lvFull(lv)}</span>${mono ? '<span class="mono-chip">독점 ×2</span>' : ''}`
+      ? `<span class="owner-chip" style="--pc:${owner.color}"><span class="oc-ava">${owner.avatar}</span><b>${esc(owner.name)}</b></span><span class="lv-chip">${lvFull(lv)}</span>${mono ? '<span class="mono-chip">독점 ×2</span>' : ''}${boost > 0 ? `<span class="boost-chip">📈 인상 +${boost}%</span>` : ''}`
       : '<span class="lv-chip none">주인 없음</span>'}</div>`;
     body += `<div class="amount-cards">${hasOwner
-      ? `<div class="amt-card"><span>자산 가치</span><b>${won(valueOf(idx, lv))}</b></div><div class="amt-card"><span>통행료</span><b>${won(tollOf(idx, lv, mono))}</b></div>${lv < 3 ? `<div class="amt-card"><span>${lv + 1}단계 ${LEVEL_NAMES[lv + 1]}</span><b>${won(costOf(idx, lv + 1))}</b></div>` : ''}`
+      ? `<div class="amt-card"><span>자산 가치</span><b>${won(valueOf(idx, lv))}</b></div><div class="amt-card${boost > 0 ? ' due' : ''}"><span>통행료</span><b>${won(tollFor(state, idx))}</b></div>${boost > 0 ? `<div class="amt-card"><span>통행료 인상률</span><b>+${boost}%</b></div>` : ''}${lv < 3 ? `<div class="amt-card"><span>${lv + 1}단계 ${LEVEL_NAMES[lv + 1]}</span><b>${won(costOf(idx, lv + 1))}</b></div>` : ''}`
       : `<div class="amt-card"><span>땅 매입가</span><b>${won(costOf(idx, 0))}</b></div><div class="amt-card"><span>땅 통행료</span><b>${won(tollOf(idx, 0, false))}</b></div><div class="amt-card"><span>독점 통행료</span><b>${won(tollOf(idx, 0, true))}</b></div>`}</div>`;
     if (hasOwner && mine && cur && !cur.isAI && owner.id === cur.id && !cur.bankrupt && state.phase === 'idle' && state.status === 'playing') {
       body += `<div class="m-actions">
@@ -1738,6 +1769,38 @@ function buildModalHTML(state, cur) {
     <div class="m-actions">
       ${opts.map((o) => `<button class="m-btn ${o.k === lv + 1 ? 'primary' : 'yellow'}" type="button" data-act="build_to" data-level="${o.k}" ${o.can ? '' : 'disabled'}>🏗️ ${o.k}단계 ${LEVEL_NAMES[o.k]} ${won(o.cost)}</button>`).join('')}
       <button class="m-btn ghost" type="button" data-act="build_pass">건너뛰기</button>
+    </div>
+  </div></div>`;
+}
+
+// 3단계 본사 타워 재도착 — 현금 10%를 투자해 통행료 +5%
+function investModalHTML(state, cur) {
+  const tile = state.pending.tile;
+  const t = TILES[tile];
+  const g = GROUPS[t.g];
+  const cost = Math.max(1, Math.round(cur.cash * 0.1));
+  const boost = boostOf(state, tile);
+  const mono = ownsGroup(state, cur, t.g);
+  const nowToll = tollFor(state, tile);
+  const afterToll = tollOf(tile, 3, mono, boost + 5);
+  return `<div class="modal-overlay"><div class="modal invest-modal">
+    <div class="m-top"><span class="m-kicker">🏢 3단계 재도착</span><span class="m-grp"><i style="background:${g.color}"></i>${g.name}</span></div>
+    <div class="m-title">🏢 ${t.name} <span class="m-grp" style="margin-left:6px">본사 타워</span></div>
+    <p class="m-desc">보유 현금의 <b>10%</b>를 투자해 이 땅의 통행료를 <b>+5%</b> 더 올립니다. 인상률은 단계·독점 통행료에 누적 적용되고, 나중에 건물을 더 짓거나 매각해도 그대로 자동 적용됩니다.</p>
+    <div class="amount-cards">
+      <div class="amt-card"><span>투자금 (현금 10%)</span><b>${won(cost)}</b></div>
+      <div class="amt-card"><span>현재 인상률</span><b>${boost > 0 ? '+' + boost + '%' : '0%'}</b></div>
+      <div class="amt-card due"><span>투자 후 통행료</span><b>${won(afterToll)}</b></div>
+    </div>
+    <div class="chip-row">
+      <span class="mini-chip">지금 통행료 ${won(nowToll)}</span>
+      <span class="mini-chip">${mono ? '독점 ×2 적용' : '같은 색 독점 아님'}</span>
+      <span class="mini-chip">인상 후 누적 +${boost + 5}%</span>
+    </div>
+    ${cashLineHTML(cur, false)}
+    <div class="m-actions row">
+      <button class="m-btn ghost" type="button" data-act="invest_pass">건너뛰기</button>
+      <button class="m-btn primary" type="button" data-act="invest_boost">📈 +5% 인상 투자 ${won(cost)}</button>
     </div>
   </div></div>`;
 }
@@ -1888,7 +1951,7 @@ function flyMoneyChips(a, b, n, dur) {
   }
 }
 function moneyBanner(f, center, dur) {
-  const layer = moneyLayer();
+  const st = centerStack(center);
   const who = (p) => p ? `<span class="mb-who">${p.avatar} ${esc(p.name)}</span>` : '<span class="mb-who">🏦 은행</span>';
   const desc = [f.place, f.label].filter(Boolean).join(' ');
   const el = document.createElement('div');
@@ -1896,33 +1959,68 @@ function moneyBanner(f, center, dur) {
   el.innerHTML = `${who(f.from)}<span class="mb-arrow">→</span>${who(f.to)}`
     + `<span class="mb-sep">·</span><span class="mb-desc">${esc(desc || '자금 이동')}</span>`
     + `<b class="mb-amt ${f.to ? 'in' : 'out'}">${won(f.amt)}</b>`;
-  el.style.left = center.x + 'px';
-  el.style.top = center.y + 'px';
-  layer.appendChild(el);
+  stackPush(st, el, dur);
+}
+// 여러 건의 돈 이동·인상 알림이 겹치지 않게 세로로 싸아 올리는 공용 컨테이너
+function centerStack(center) {
+  const layer = moneyLayer();
+  let st = document.getElementById('fxMoneyStack');
+  if (!st) { st = document.createElement('div'); st.id = 'fxMoneyStack'; layer.appendChild(st); }
+  if (center) { st.style.left = center.x + 'px'; st.style.top = center.y + 'px'; }
+  return st;
+}
+function pruneStack() {
+  const st = document.getElementById('fxMoneyStack');
+  if (st && !st.children.length) st.remove();
+}
+function stackPush(st, el, dur) {
+  st.appendChild(el);
   if (el.animate) {
     const a = el.animate([
-      { transform: 'translate(-50%, -50%) scale(.86)', opacity: 0 },
-      { transform: 'translate(-50%, -58%) scale(1)', opacity: 1, offset: 0.16 },
-      { transform: 'translate(-50%, -62%) scale(1)', opacity: 1, offset: 0.8 },
-      { transform: 'translate(-50%, -74%) scale(.98)', opacity: 0 },
+      { opacity: 0, transform: 'translateY(9px) scale(.9)' },
+      { opacity: 1, transform: 'none', offset: 0.14 },
+      { opacity: 1, transform: 'none', offset: 0.78 },
+      { opacity: 0, transform: 'translateY(-6px) scale(.98)' },
     ], { duration: dur * 2.2, easing: 'ease-out', fill: 'both' });
-    a.onfinish = () => el.remove();
+    a.onfinish = () => { el.remove(); pruneStack(); };
   }
-  setTimeout(() => el.remove(), dur * 2.2 + 500);
+  setTimeout(() => { el.remove(); pruneStack(); }, dur * 2.2 + 600);
+}
+// 통행료 인상 알림 — "📈 강남 · 통행료 +30% 인상! (누적 +35%)"
+function showBoostBanner(lb, dur) {
+  const st = centerStack(boardCenter());
+  const el = document.createElement('div');
+  el.className = 'boost-banner';
+  el.innerHTML = `<span class="bb-ic">📈</span><b class="bb-tile">${esc(lb.name)}</b>`
+    + `<span class="bb-sep">·</span><span class="bb-txt">통행료 <b>+${lb.add}%</b> 인상!</span>`
+    + `<span class="bb-total">(누적 +${lb.total}%)</span>`;
+  stackPush(st, el, dur);
+}
+function trackBoostBanner(state) {
+  const lb = state.lastBoost;
+  if (!lb || !lb.seq) return;
+  if (FX.boostSeq === lb.seq) return;
+  FX.boostSeq = lb.seq;
+  const dur = FAST ? 260 : 950;
+  setTimeout(() => { if (S.view === 'game') showBoostBanner(lb, dur); }, FAST ? 0 : 140);
+}
+function boardCenter() {
+  const board = document.getElementById('board');
+  const br = board ? board.getBoundingClientRect() : null;
+  return br && br.width
+    ? { x: br.left + br.width / 2, y: br.top + br.height * 0.46 }
+    : { x: window.innerWidth / 2, y: window.innerHeight / 2 };
 }
 function playMoneyFx(state, flows) {
   if (!flows.length) return;
   const dur = FAST ? 260 : 950;
-  const board = document.getElementById('board');
-  const br = board ? board.getBoundingClientRect() : null;
-  const center = br && br.width
-    ? { x: br.left + br.width / 2, y: br.top + br.height * 0.46 }
-    : { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+  const center = boardCenter();
   for (const f of flows) {
     if (f.from) moneyFloat(cardElOf(f.from.id), -f.amt, false, dur);
     if (f.to) moneyFloat(cardElOf(f.to.id), f.amt, true, dur);
   }
-  flows.slice(0, 3).forEach((f, i) => {
+  // 동시 다발 이동 — 최대 4줄까지 세로로 쌓아 서로 가리지 않게 모두 보여 준다
+  flows.slice(0, 4).forEach((f, i) => {
     const fromEl = f.from ? cardElOf(f.from.id) : null;
     const toEl = f.to ? cardElOf(f.to.id) : null;
     const a = fromEl ? rectCenter(fromEl) : center;
@@ -1994,7 +2092,9 @@ function paintGame(ctx) {
   $('#gCount').textContent = online ? `${room.players.length}/${MAX_PLAYERS}명` : `${state.players.length}명`;
 
   const warpPick = state.phase === 'warp' && cur && !cur.isAI && !cur.afk && state.status === 'playing' && iControl(ctx, cur);
-  $('#tilesLayer').innerHTML = tilesHTML(state, cur, warpPick);
+  const boostCanPick = S.boostPick && state.phase === 'idle' && cur && !cur.isAI && !cur.afk && state.status === 'playing' && iControl(ctx, cur);
+  if (S.boostPick && !boostCanPick) S.boostPick = null; // 차례·단계가 바뀌면 인상 모드 종료
+  $('#tilesLayer').innerHTML = tilesHTML(state, cur, warpPick, boostCanPick);
   $('#centerM').innerHTML = centerMHTML(state, ctx);
   $('#centerP').innerHTML = centerPCHTML(state, ctx);
   $('#playersM').innerHTML = playersMHTML(state, ctx);
@@ -2036,6 +2136,7 @@ function renderGame() {
   }
   trackBoardPop(st);
   trackMoneyFlow(st);
+  trackBoostBanner(st);
   trackCardReveal(st, ctx);
   paintGame(ctx);
   renderDecision(ctx);
@@ -2066,7 +2167,8 @@ function sendRoom(obj) {
 }
 
 const ACTION_SFX = {
-  buy: 'buy', build: 'build', build_to: 'build', pay_toll: 'toll', use_skip: 'toll', warp: 'card',
+  buy: 'buy', build: 'build', build_to: 'build', invest_boost: 'build', use_boost: 'build',
+  pay_toll: 'toll', use_skip: 'toll', warp: 'card',
   sell: 'salary', sell_building: 'salary', sell_all: 'salary', debt_pay: 'salary', end_turn: 'turn',
 };
 function act(action) {
@@ -2257,6 +2359,17 @@ function bindEvents() {
     const tile = e.target.closest('[data-tile]'); if (!tile) return;
     const idx = Number(tile.dataset.tile);
     const ctx = activeGame();
+    if (ctx && !ANIM.busy && S.boostPick && ctx.state.phase === 'idle' && ctx.state.status === 'playing') {
+      const cur = currentPlayer(ctx.state);
+      if (cur && ownsTile(cur, idx) && TILES[idx].kind === 'prop') {
+        const kind = S.boostPick.kind;
+        S.boostPick = null;
+        act({ type: 'use_boost', kind, tile: idx });
+      } else {
+        toast('내 상권 칸만 인상할 수 있어요.');
+      }
+      return;
+    }
     if (ctx && !ANIM.busy && ctx.state.phase === 'warp') {
       const cur = currentPlayer(ctx.state);
       if (cur && !cur.isAI && !cur.afk && iControl(ctx, cur) && idx !== cur.pos) { act({ type: 'warp', tile: idx }); return; }
@@ -2322,6 +2435,22 @@ function bindEvents() {
     }
     const afkR = e.target.closest('[data-afk-resume]');
     if (afkR) { if (S.online.ws) sendRoom({ t: 'afk_resume' }); return; }
+    // 통행료 인상 쿠폰 — 보유함에서 [사용] → 보드에서 내 상권 칸 선택
+    const bUse = e.target.closest('[data-boost-use]');
+    if (bUse) {
+      const ctx = activeGame(); if (!ctx) return;
+      const cur = currentPlayer(ctx.state);
+      if (!cur || cur.isAI || !iControl(ctx, cur) || ctx.state.phase !== 'idle' || ctx.state.status !== 'playing') {
+        toast('내 차례에 주사위를 굴리기 전에 쓸 수 있어요.');
+        return;
+      }
+      if (!Object.keys(cur.props || {}).length) { toast('인상할 내 상권이 없어요.'); return; }
+      S.boostPick = { kind: bUse.dataset.boostUse };
+      closeModal();
+      renderGame();
+      return;
+    }
+    if (e.target.closest('[data-boost-cancel]')) { S.boostPick = null; renderGame(); return; }
     const ltog = e.target.closest('[data-loan-toggle]');
     if (ltog) {
       const wrap = ltog.closest('[data-loan-collapsed]');
@@ -2371,7 +2500,7 @@ function bindEvents() {
       const ctx = activeGame(); if (!ctx) return;
       if (name === 'hand') {
         const cur = currentPlayer(ctx.state);
-        if (cur) showModal(handModalHTML(cur));
+        if (cur) showModal(handModalHTML(cur, ctx.state, ctx));
         return;
       }
       if (name === 'again_local') { S.lastDecisionKey = ''; againLocal(); return; }
@@ -2467,7 +2596,7 @@ function init() {
 }
 
 window.AppFacMarble = {
-  version: '1.6.3',
+  version: '1.7.0',
   state: () => { const c = activeGame(); return c ? c.state : null; },
   profile: () => S.profile,
   api: API,

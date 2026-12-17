@@ -122,6 +122,10 @@ def solo_autoplay(page, max_steps=2000, use_center='#centerM'):
                 b.first.click()
             else:
                 page.locator('#decisionRoot [data-act="build_pass"]').first.click()
+        elif phase == 'invest':
+            if not wait_sel(page, '#decisionRoot [data-act="invest_pass"]', 5):
+                continue
+            page.locator('#decisionRoot [data-act="invest_pass"]').first.click()
         elif phase == 'toll':
             if not wait_sel(page, '#decisionRoot [data-act="pay_toll"]', 5):
                 continue
@@ -391,7 +395,7 @@ def main():
         check('매입 직후: 해당 칸에 pop-build 상승 연출 + 소유 뱃지', bool(pop_buy) and page.locator('#tilesLayer [data-tile="2"] .t-pop-badge').count() == 1 and page.locator('#tilesLayer [data-tile="2"] .t-pop-spark').count() == 1,
               page.locator('#tilesLayer [data-tile="2"] .t-pop-badge').inner_text() if page.locator('#tilesLayer [data-tile="2"] .t-pop-badge').count() else '')
         st = state(page)
-        check('빈 땅 첫 도착 → 땅만 매입 (0단계)', st['players'][0]['props'].get('2') == 0 and st['players'][0]['cash'] == 1000 - 120,
+        check('빈 땅 첫 도착 → 땅만 매입 (0단계)', st['players'][0]['props'].get('2') == 0 and st['players'][0]['cash'] == 700 - 120,
               f"props={st['players'][0]['props']} cash={st['players'][0]['cash']}")
         notice = wait_sel(page, '#fxNotice .center-notice', 1.5)
         check('더블 후 중앙 알림 "🔥 더블! 한 번 더"', bool(notice) and '더블! 한 번 더' in notice.inner_text(), notice.inner_text() if notice else '')

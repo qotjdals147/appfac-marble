@@ -2,8 +2,8 @@
 // 0단계 땅 + 1~3단계 건물 · 대출 · 건물만 매각 · 일괄 매각 · 자동 상환 · lastRoll 연출 기록
 import {
   createGame, applyAction, aiChooseAction, CARDS,
-  LOAN_MIN, LOAN_MAX, LOAN_TURNS, AFK_MS, markAfk, costOf, valueOf, sellValue, sellBuildingValue, tollOf, ownsTile, TILES,
-  START_CASH, TOLL_RATE,
+  LOAN_MIN, LOAN_MAX, LOAN_TURNS, AFK_MS, markAfk, costOf, valueOf, sellValue, sellBuildingValue, tollOf, tollFor, boostOf, ownsTile, TILES,
+  START_CASH, TOLL_RATE, TOLL_BOOST_CARDS,
 } from '../worker/src/rules.js';
 
 let fails = 0;
@@ -236,9 +236,12 @@ function newGame2() {
   const st = newGame2();
   applyAction(st, 'p1', { type: 'loan_take', amount: 300 });
   const c = st.players[0].cash;
-  endTurn(st, 'p1'); // 3→2
-  ok('턴 종료 후 loanTurns 2', st.players[0].loanTurns === 2 && st.turn === 1);
+  ok('대출 직후 3턴 남음', st.players[0].loanTurns === LOAN_TURNS && st.players[0].loanGrace === true);
+  endTurn(st, 'p1'); // 대출한 바로 그 턴 — 차감하지 않는다
+  ok('대출한 턴이 끝나도 loanTurns 3 유지', st.players[0].loanTurns === 3 && st.turn === 1, `turns=${st.players[0].loanTurns}`);
   endTurn(st, 'p2');
+  ok('P1 차례 3턴 남음', st.players[0].loan === 300 && st.players[0].loanTurns === 3);
+  endTurn(st, 'p1'); endTurn(st, 'p2');
   ok('P1 차례 2턴 남음', st.players[0].loan === 300 && st.players[0].loanTurns === 2);
   endTurn(st, 'p1'); endTurn(st, 'p2');
   ok('P1 차례 1턴 남음', st.players[0].loan === 300 && st.players[0].loanTurns === 1);
@@ -250,7 +253,8 @@ function newGame2() {
   const st = newGame2();
   applyAction(st, 'p1', { type: 'loan_take', amount: 300 });
   st.players[0].cash = 10;
-  endTurn(st, 'p1'); endTurn(st, 'p2'); endTurn(st, 'p1'); endTurn(st, 'p2'); endTurn(st, 'p1'); endTurn(st, 'p2');
+  endTurn(st, 'p1'); endTurn(st, 'p2'); endTurn(st, 'p1'); endTurn(st, 'p2');
+  endTurn(st, 'p1'); endTurn(st, 'p2'); endTurn(st, 'p1'); endTurn(st, 'p2');
   ok('기한 도래 · 현금 부족 → debt 진입', st.phase === 'debt' && st.pending.loanRepay === true && st.pending.creditor === 'bank' && st.pending.amount === 300,
     `${st.phase} ${JSON.stringify(st.pending)}`);
   ok('debt 중 재대출 거부', !applyAction(st, 'p1', { type: 'loan_take', amount: 300 }).ok);
@@ -546,8 +550,9 @@ function newGame2() {
 {
   const keep = CARDS.filter((c) => c.timing === 'keep');
   const instant = CARDS.filter((c) => c.timing === 'instant');
-  ok('모든 카드에 timing 명시', keep.length + instant.length === CARDS.length && CARDS.length === 20, `${keep.length}+${instant.length}/${CARDS.length}`);
-  ok('보유 후 사용 4장 (야근 면제권 + 통행료 3종)', keep.length === 4 && keep.filter((c) => c.fx.skipType).length === 3);
+  ok('모든 카드에 timing 명시', keep.length + instant.length === CARDS.length && CARDS.length === 24, `${keep.length}+${instant.length}/${CARDS.length}`);
+  ok('보유 후 사용 8장 (야근 면제권 + 통행료 3종 + 인상 4종)', keep.length === 8 && keep.filter((c) => c.fx.skipType).length === 3 && keep.filter((c) => c.fx.boost).length === 4,
+    `keep=${keep.length} skip=${keep.filter((c) => c.fx.skipType).length} boost=${keep.filter((c) => c.fx.boost).length}`);
   ok('통행료 카드 종류 skip100/skip50/skip30', ['skip100', 'skip50', 'skip30'].every((k) => keep.some((c) => c.fx.skipType === k)));
   ok('강제 매각 카드 2장 (70% · 50%)', instant.filter((c) => c.fx.forceSell === 0.7).length === 1 && instant.filter((c) => c.fx.forceSell === 0.5).length === 1);
   ok('보드 4칸 이름 = 랜덤 카드', TILES.filter((t) => t.kind === 'card').length === 4 && TILES.filter((t) => t.kind === 'card').every((t) => t.name === '랜덤 카드'));
@@ -555,6 +560,176 @@ function newGame2() {
   ok('신규 플레이어 통행료 카드 0장', st.players[0].skip100 === 0 && st.players[0].skip50 === 0 && st.players[0].skip30 === 0 && !('skipToll' in st.players[0]));
   ok('로그 접두어 랜덤 카드', st.log.length > 0 && !st.log.some((l) => /복지 카드/.test(l.text)));
 }
+
+// ── 12) 랜덤 카드: 통행료 인상 쿠폰 4종 (+10/+30/+50/+100%) ──
+{
+  const boosts = CARDS.filter((c) => c.fx.boost);
+  ok('인상 쿠폰 4장 · +10/+30/+50/+100%', boosts.length === 4 && ['boost10', 'boost30', 'boost50', 'boost100'].every((k) => boosts.some((c) => c.fx.boost === k)),
+    boosts.map((c) => `${c.id}:${c.fx.boost}`).join(','));
+  ok('인상 쿠폰은 모두 보유 후 사용(keep)', boosts.every((c) => c.timing === 'keep'));
+  ok('TOLL_BOOST_CARDS 비율 10/30/50/100', TOLL_BOOST_CARDS.boost10.pct === 10 && TOLL_BOOST_CARDS.boost30.pct === 30 && TOLL_BOOST_CARDS.boost50.pct === 50 && TOLL_BOOST_CARDS.boost100.pct === 100);
+
+  function boostState() {
+    const st = newGame2();
+    const p = st.players[0];
+    p.props = { 17: 2 };        // 강남 2단계 (400 × 175% = 700)
+    p.cash = 1000;
+    p.boost30 = 1;
+    p.boost100 = 1;
+    st.turn = 0; st.phase = 'idle'; st.pending = null;
+    return st;
+  }
+  {
+    const st = boostState();
+    const p = st.players[0];
+    ok('쿠폰 사용 전 인상률 0 · 통행료 700', boostOf(st, 17) === 0 && tollFor(st, 17) === 700, `${boostOf(st, 17)}/${tollFor(st, 17)}`);
+    const r = applyAction(st, 'p1', { type: 'use_boost', kind: 'boost30', tile: 17 });
+    ok('+30% 인상 쿠폰 사용 → 인상률 30 · 통행료 910', r.ok && p.tollBoost[17] === 30 && tollFor(st, 17) === 910 && p.boost30 === 0,
+      `boost=${p.tollBoost[17]} toll=${tollFor(st, 17)} card=${p.boost30}`);
+    ok('인상 알림 기록(lastBoost) — 강남 · +30% · 누적 30%', st.lastBoost && st.lastBoost.seq === 1 && st.lastBoost.name === '강남' && st.lastBoost.add === 30 && st.lastBoost.total === 30,
+      JSON.stringify(st.lastBoost));
+    ok('인상 로그 남김', st.log.some((l) => l.text.includes('통행료 +30% 인상') && l.text.includes('누적 +30%')));
+    // 건물을 3단계로 더 지어도 인상률은 자동 적용 (400×320%=1280 → +30% = 1664)
+    p.props[17] = 3;
+    ok('건물 추가 후에도 인상률 자동 적용 (3단계 1280 → 1664)', tollFor(st, 17) === 1664, tollFor(st, 17));
+    // 건물만 매각해 2단계로 내려가도 유지
+    p.props[17] = 2;
+    ok('건물 일부 매각 후에도 인상률 유지 (700 → 910)', tollFor(st, 17) === 910);
+    // 한 장 더 — 누적
+    p.boost100 = 1;
+    applyAction(st, 'p1', { type: 'use_boost', kind: 'boost100', tile: 17 });
+    ok('+100% 누적 (30 → 130%, 700 → 1610)', boostOf(st, 17) === 130 && tollFor(st, 17) === 1610, `${boostOf(st, 17)}/${tollFor(st, 17)}`);
+    ok('두 번째 알림 seq 증가', st.lastBoost.seq === 2 && st.lastBoost.total === 130, JSON.stringify(st.lastBoost));
+  }
+  {
+    // 다른 사람이 도착하면 인상된 통행료를 낸다
+    const st = boostState();
+    applyAction(st, 'p1', { type: 'use_boost', kind: 'boost30', tile: 17 });
+    st.turn = 1; st.players[1].pos = 14; st.players[1].cash = 3000; st.phase = 'idle'; st.pending = null;
+    const restore = dice(1, 2); // 14 → 17 강남
+    applyAction(st, 'p2', { type: 'roll' });
+    restore();
+    ok('타인 도착 통행료에 인상률 반영 (910)', st.phase === 'toll' && st.pending.toll === 910, `${st.phase}/${st.pending && st.pending.toll}`);
+    const c1 = st.players[0].cash, c2 = st.players[1].cash;
+    applyAction(st, 'p2', { type: 'pay_toll' });
+    ok('인상된 통행료 지급 (내 1000→1910 · 상대 -910)', st.players[0].cash === c1 + 910 && st.players[1].cash === c2 - 910,
+      `${st.players[0].cash}/${st.players[1].cash}`);
+  }
+  {
+    // 쿠폰 사용 조건 — 내 차례 idle · 내 상권 · 쿠폰 보유
+    const st = boostState();
+    ok('남의 상권에는 인상 불가', !applyAction(st, 'p1', { type: 'use_boost', kind: 'boost30', tile: 1 }).ok && boostOf(st, 1) === 0);
+    ok('쿠폰 없으면 사용 불가', !applyAction(st, 'p1', { type: 'use_boost', kind: 'boost10', tile: 17 }).ok);
+    st.phase = 'toll';
+    ok('내 차례 idle 이 아니면 사용 불가', !applyAction(st, 'p1', { type: 'use_boost', kind: 'boost30', tile: 17 }).ok);
+    st.phase = 'idle'; st.turn = 1;
+    ok('내 차례가 아니면 사용 불가', !applyAction(st, 'p1', { type: 'use_boost', kind: 'boost30', tile: 17 }).ok);
+  }
+  {
+    // 소유권이 사라지면 인상률도 0
+    const st = boostState();
+    const p = st.players[0];
+    applyAction(st, 'p1', { type: 'use_boost', kind: 'boost30', tile: 17 });
+    applyAction(st, 'p1', { type: 'sell', tile: 17 });
+    ok('상권 전체 매각 → 인상률 초기화', !ownsTile(p, 17) && boostOf(st, 17) === 0 && !(p.tollBoost && p.tollBoost[17]),
+      JSON.stringify(p.tollBoost));
+    // 새 주인이 사도 이전 인상률이 남지 않는다
+    st.players[1].props[17] = 1; st.players[1].cash = 1000;
+    ok('새 주인 통행료는 인상률 없이 계산 (400×80%=320)', tollFor(st, 17) === 320, tollFor(st, 17));
+  }
+  {
+    // 일괄 매각도 인상률을 지운다
+    const st = boostState();
+    st.players[0].props[5] = 1;
+    applyAction(st, 'p1', { type: 'use_boost', kind: 'boost30', tile: 17 });
+    applyAction(st, 'p1', { type: 'sell_all' });
+    ok('일괄 매각 → 모든 인상률 초기화', Object.keys(st.players[0].tollBoost || {}).length === 0, JSON.stringify(st.players[0].tollBoost));
+  }
+  {
+    // 파산하면 인상률도 사라진다
+    const st = boostState();
+    const p = st.players[0];
+    applyAction(st, 'p1', { type: 'use_boost', kind: 'boost50', tile: 17 });
+    st.phase = 'debt'; st.pending = { playerId: 'p1', amount: 5000, creditor: 'bank', reason: '세금 납부', tile: 28 };
+    st.players[0].cash = 0;
+    p.boost50 = 0;
+    const r = applyAction(st, 'p1', { type: 'bankrupt' });
+    ok('파산 → 소유권·인상률 모두 초기화', r.ok && p.bankrupt && Object.keys(p.tollBoost || {}).length === 0, JSON.stringify(p.tollBoost));
+  }
+}
+
+// ── 13) 3단계 재도착 — 현금 10% 투자로 통행료 +5% ──
+{
+  function investState(cash) {
+    const st = newGame2();
+    const p = st.players[0];
+    p.props = { 17: 3 };  // 강남 본사 타워
+    p.cash = cash;
+    p.pos = 14;
+    st.turn = 0; st.phase = 'idle'; st.pending = null;
+    const restore = dice(1, 2); // 14 → 17
+    applyAction(st, 'p1', { type: 'roll' });
+    restore();
+    return { st, p };
+  }
+  {
+    const { st, p } = investState(1000);
+    ok('3단계 재도착 → 투자 모달(phase invest)', st.phase === 'invest' && st.pending.tile === 17 && st.pending.cost === 100, `${st.phase}/${JSON.stringify(st.pending)}`);
+    const r = applyAction(st, 'p1', { type: 'invest_boost' });
+    ok('현금 10% 투자 → 현금 -100 · 인상률 +5', r.ok && p.cash === 900 && p.tollBoost[17] === 5, `cash=${p.cash} boost=${p.tollBoost[17]}`);
+    ok('투자 후 통행료 = 1280 × 1.05 = 1344', tollFor(st, 17) === 1344, tollFor(st, 17));
+    ok('투자 후 phase 종료', st.phase !== 'invest', st.phase);
+  }
+  {
+    const { st, p } = investState(1000);
+    const r = applyAction(st, 'p1', { type: 'invest_pass' });
+    ok('건너뛰기 → 현금·인상률 그대로', r.ok && p.cash === 1000 && !(p.tollBoost && p.tollBoost[17]) && st.phase !== 'invest', `cash=${p.cash} phase=${st.phase}`);
+  }
+  {
+    // 현금이 0원이면 투자 모달 없이 자동 스킵
+    const st = newGame2();
+    const p = st.players[0];
+    p.props = { 17: 3 }; p.cash = 0; p.pos = 14;
+    st.turn = 0; st.phase = 'idle';
+    const restore = dice(1, 2);
+    applyAction(st, 'p1', { type: 'roll' });
+    restore();
+    ok('현금 0원 → 투자 모달 없이 넘어감', st.phase === 'end' && p.cash === 0, `${st.phase} cash=${p.cash}`);
+  }
+  {
+    // AI — 현금 여유 있으면 투자, 부족하면 건너뛴다
+    const st = createGame('classic', [{ id: 'p1', name: 'A' }, { id: 'ai-1', name: 'AI', isAI: true, aiType: 'balanced' }]);
+    const ai = st.players[1];
+    st.turn = 1; st.phase = 'invest'; st.pending = { playerId: 'ai-1', tile: 17, cost: 100, boost: 5 };
+    ai.props = { 17: 3 }; ai.cash = 1000;
+    let a = aiChooseAction(st, ai);
+    ok('AI 현금 여유 → 인상 투자', a && a.type === 'invest_boost', JSON.stringify(a));
+    ai.cash = 100;
+    a = aiChooseAction(st, ai);
+    ok('AI 현금 부족 → 투자 건너뜀', a && a.type === 'invest_pass', JSON.stringify(a));
+  }
+}
+
+// ── 14) AI 인상 쿠폰 사용 ──
+{
+  const st = createGame('classic', [{ id: 'p1', name: 'A' }, { id: 'ai-1', name: 'AI', isAI: true, aiType: 'balanced' }]);
+  const ai = st.players[1];
+  st.turn = 1; st.phase = 'idle'; st.pending = null;
+  ai.props = { 17: 2, 3: 0 };
+  ai.cash = 1000;
+  ai.boost50 = 1;
+  const a = aiChooseAction(st, ai);
+  ok('AI 인상 쿠폰 → 가장 통행료 높은 내 상권에 사용', a && a.type === 'use_boost' && a.kind === 'boost50' && a.tile === 17, JSON.stringify(a));
+  const r = applyAction(st, ai.id, a);
+  ok('AI 쿠폰 사용 반영 (강남 +50%)', r.ok && ai.tollBoost[17] === 50 && ai.boost50 === 0 && tollFor(st, 17) === 1050, `${ai.tollBoost[17]}/${tollFor(st, 17)}`);
+  const a2 = aiChooseAction(st, ai);
+  ok('쿠폰 다 쓰면 주사위', a2 && a2.type === 'roll', JSON.stringify(a2));
+  ai.boost10 = 1;
+  ai.props = {};
+  const a3 = aiChooseAction(st, ai);
+  ok('인상할 상권이 없으면 쿠폰을 쓰지 않고 주사위', a3 && a3.type === 'roll', JSON.stringify(a3));
+}
+
 
 console.log(`\n단위 검증 완료 — 실패 ${fails}`);
 process.exit(fails ? 1 : 0);

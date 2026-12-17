@@ -184,6 +184,10 @@ def drive_turn(page, pass_buy=False, max_iter=90):
             else:
                 b.first.click()
             _timed_wait_state(page, lambda s: moved(s) or s['phase'] != 'build', 5, 'build')
+        elif ph == 'invest':
+            need(page, '#decisionRoot [data-act="invest_pass"]')
+            page.locator('#decisionRoot [data-act="invest_pass"]').first.click()
+            _timed_wait_state(page, lambda s: moved(s) or s['phase'] != 'invest', 5, 'invest')
         elif ph == 'toll':
             need(page, '#decisionRoot [data-act="pay_toll"]')
             if page.locator('#decisionRoot [data-act="use_skip"]').count():
@@ -692,7 +696,7 @@ def main():
         ok = wait_until(lambda: A3.locator('#view-game:not(.hidden)').count() == 1 and B3.locator('#view-game:not(.hidden)').count() == 1)
         check('모달 잠수 점검 방 시작', bool(ok))
         pid_a3 = A3.evaluate('window.AppFacMarble.profile().pid')
-        MODAL_PHASES = ('buy', 'build', 'toll', 'card', 'debt')
+        MODAL_PHASES = ('buy', 'build', 'invest', 'toll', 'card', 'debt')
         saw_idle_deadline = False
         modal_st = None
         t_loop = time.time()

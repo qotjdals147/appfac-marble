@@ -12,6 +12,8 @@ import {
 } from './rules.js';
 
 const ROOM_TTL_MS = 6 * 60 * 60 * 1000; // 마지막 활동 후 6시간이면 방 정리
+const GHOST_GRACE_MS = 20000;      // 사람 접속이 0명이 된 방 — 20초 유예(새로고침·재접속) 뒤 유령방 정리
+const PLAYING_GHOST_MS = 10 * 60 * 1000; // 게임 중이던 방은 재접속 여지를 더 준다(10분) — 대기방만 20초 즉시 정리
 const MAX_CHAT = 80;
 const AI_STEP_MS = 800;    // AI 차례 한 행동 사이 간격
 const AI_ROLL_WAIT = 7600; // AI 주사위 연출(한 단계 더 여유: 주사위 1.1초 + 배지 0.95초 + 최대 12칸 3.4초 + 도착 0.8초)을 기다리는 간격
@@ -147,14 +149,17 @@ export class MarbleLobby {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
+      this.prune(Date.now());
       server.send(JSON.stringify({ t: 'rooms', rooms: this.list() }));
       return new Response(null, { status: 101, webSocket: client });
     }
     if (url.pathname === '/list') {
+      if (this.prune(Date.now())) await this.save();
       return json({ ok: true, rooms: this.list() });
     }
     if (url.pathname === '/update' && request.method === 'POST') {
       const s = await request.json();
+      this.prune(Date.now());
       if (s && s.code) {
         if (s.visibility === 'invite') delete this.registry[s.code];
         else this.registry[s.code] = s;
@@ -179,6 +184,8 @@ export class MarbleLobby {
     const now = Date.now();
     const arr = Object.values(this.registry).filter((r) => {
       if (!r || now - (r.updatedAt || r.createdAt || 0) >= ROOM_TTL_MS) return false;
+      // 사람 접속이 0명인 방(유령방)은 20초 유예 뒤 목록에서 감춘다
+      if (!(Number(r.connected) > 0) && now - (r.updatedAt || r.createdAt || 0) >= GHOST_GRACE_MS) return false;
       // 진행 중·종료된 방에 접속자가 아무도 없으면 목록에서 숨긴다(재접속하면 다시 노출)
       if (r.status !== 'waiting' && !(r.connected > 0)) return false;
       return true;
@@ -193,6 +200,18 @@ export class MarbleLobby {
 
   async save() {
     await this.ctx.storage.put('registry', this.registry);
+  }
+
+  // 유령방·만료방을 등록 목록에서 지운다 — 접속자 0명인 방이 20초 넘게 그대로면 정리(배포 직후 기존 유령방도 함께 사라진다)
+  prune(now) {
+    let changed = false;
+    for (const code of Object.keys(this.registry)) {
+      const r = this.registry[code];
+      const at = r && (r.updatedAt || r.createdAt || 0);
+      if (!r || now - at >= ROOM_TTL_MS) { delete this.registry[code]; changed = true; continue; }
+      if (!(Number(r.connected) > 0) && now - at >= GHOST_GRACE_MS) { delete this.registry[code]; changed = true; }
+    }
+    return changed;
   }
 
   broadcast() {
@@ -308,6 +327,7 @@ export class MarbleRoom {
   async armAlarm(aiDelay = 0) {
     if (!this.room) return;
     let when = (this.room.updatedAt || Date.now()) + ROOM_TTL_MS;
+    if (this.room.ghostAt) when = Math.min(when, this.room.ghostAt);
     const g = this.room.game;
     if (this.room.status === 'playing' && g && g.status === 'playing') {
       const cur = g.players[g.turn];
@@ -361,6 +381,15 @@ export class MarbleRoom {
   async alarm() {
     if (!this.room) return;
     const now = Date.now();
+    // 0) 유령방 정리 예약 — 유예가 끝났는데도 사람 접속이 0명이면 방을 없앤다
+    if (this.room.ghostAt) {
+      if (this.humanConnections() > 0) {
+        this.room.ghostAt = 0;
+      } else if (now >= this.room.ghostAt - 30) {
+        await this.disposeGhost();
+        return;
+      }
+    }
     if (now - (this.room.updatedAt || 0) < ROOM_TTL_MS - 1000) {
       const g = this.room.game;
       if (this.room.status === 'playing' && g && g.status === 'playing') {
@@ -394,6 +423,7 @@ export class MarbleRoom {
             else if (g.phase === 'idle') action = { type: 'roll' };
             else if (g.phase === 'buy') action = { type: 'pass' };
             else if (g.phase === 'build') action = { type: 'build_pass' };
+            else if (g.phase === 'invest') action = { type: 'invest_pass' };
             else if (g.phase === 'card') action = { type: 'card_ok' };
             else if (g.phase === 'toll') action = { type: 'pay_toll' };
           }
@@ -404,6 +434,7 @@ export class MarbleRoom {
               else if (g.phase === 'idle') applyAction(g, cur.id, { type: 'roll' });
               else if (g.phase === 'buy') applyAction(g, cur.id, { type: 'pass' });
               else if (g.phase === 'build') applyAction(g, cur.id, { type: 'build_pass' });
+              else if (g.phase === 'invest') applyAction(g, cur.id, { type: 'invest_pass' });
               else if (g.phase === 'card') applyAction(g, cur.id, { type: 'card_ok' });
               else if (g.phase === 'toll') applyAction(g, cur.id, { type: 'pay_toll' });
             }
@@ -484,6 +515,46 @@ export class MarbleRoom {
     } catch (e) { /* ignore */ }
   }
 
+  // 지금 이 방에 붙어 있는 '사람' 접속 수(관전자 포함 · AI 제외)
+  humanConnections(exceptWs) {
+    const room = this.room;
+    if (!room) return 0;
+    const pids = new Set();
+    for (const ws of this.ctx.getWebSockets()) {
+      if (exceptWs && ws === exceptWs) continue;
+      const pid = this.wsPid(ws);
+      if (pid) pids.add(pid);
+    }
+    let n = 0;
+    for (const pid of pids) {
+      const p = room.players.find((x) => x.id === pid);
+      if (p && !p.isAI) { n++; continue; }
+      if ((room.spectators || []).some((x) => x.id === pid)) n++;
+    }
+    return n;
+  }
+
+  // 사람 접속이 0명이 되면 유예(대기방 20초 · 게임 중 10분) 뒤 정리 예정 시각을 방에 기록한다.
+  // 사람이 다시 들어오면 예약을 지운다(새로고침·끊김으로 방이 사라지지 않게).
+  scheduleGhost(exceptWs) {
+    const room = this.room;
+    if (!room) return;
+    if (this.humanConnections(exceptWs) > 0) { room.ghostAt = 0; return; }
+    if (!room.ghostAt) room.ghostAt = Date.now() + (room.status === 'playing' ? PLAYING_GHOST_MS : GHOST_GRACE_MS);
+  }
+
+  // 유령방 정리 — 로비 목록에서 지우고 방 상태·소켓을 모두 없앤다
+  async disposeGhost() {
+    const code = this.room && this.room.code;
+    if (code) await this.removeFromLobby(code);
+    for (const ws of this.ctx.getWebSockets()) {
+      try { ws.send(JSON.stringify({ t: 'closed', message: '접속이 끊긴 채로 남아 있어 방이 정리되었어요.' })); } catch (e) { /* ignore */ }
+      try { ws.close(1000, 'ghost'); } catch (e) { /* ignore */ }
+    }
+    this.room = null;
+    await this.ctx.storage.deleteAll();
+  }
+
   wsPid(ws) {
     try {
       const a = ws.deserializeAttachment();
@@ -533,6 +604,7 @@ export class MarbleRoom {
     const avatar = AVATARS.includes(msg.avatar) ? msg.avatar : AVATARS[0];
     const fromLink = !!msg.fromLink;
     const room = this.room;
+    room.ghostAt = 0; // 사람이 들어오면 유령방 정리 예약을 빈다(새로고침 유예)
     const existing = room.players.find((p) => p.id === pid);
 
     // 같은 pid의 이전 소켓이 열려 있으면 정리
@@ -810,6 +882,7 @@ export class MarbleRoom {
       const gp = room.game.players.find((p) => p.id === player.id);
       if (gp) gp.connected = false;
     }
+    this.scheduleGhost(ws);
     await this.save();
     this.broadcast();
     await this.notifyLobby();
@@ -832,17 +905,19 @@ export class MarbleRoom {
         const gp = this.room.game.players.find((x) => x.id === pid);
         if (gp) gp.connected = false;
       }
+      this.scheduleGhost(ws);
       await this.save();
       this.broadcast();
-      if (this.room.status !== 'waiting') await this.notifyLobby();
+      await this.notifyLobby();
       return;
     }
     const sp = (this.room.spectators || []).find((x) => x.id === pid);
     if (sp) {
       sp.connected = false;
+      this.scheduleGhost(ws);
       await this.save();
       this.broadcast();
-      if (this.room.status !== 'waiting') await this.notifyLobby();
+      await this.notifyLobby();
     }
   }
 

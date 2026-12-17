@@ -33,7 +33,7 @@ def main():
         p.on('pageerror', lambda e: errs.append('pageerror: ' + str(e)))
         p.goto(LIVE, wait_until='load')
         p.wait_for_timeout(900)
-        check('라이브 v1.6.3', p.evaluate('() => window.AppFacMarble && window.AppFacMarble.version') == '1.6.3',
+        check('라이브 v1.7.0', p.evaluate('() => window.AppFacMarble && window.AppFacMarble.version') == '1.7.0',
               p.evaluate('() => window.AppFacMarble && window.AppFacMarble.version'))
         p.fill('#nickInput', '성민')
         p.click('#btnLocal')

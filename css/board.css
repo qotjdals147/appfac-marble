@@ -85,31 +85,66 @@
   white-space: nowrap;
 }
 
-/* 내가 산 상권 — 소유자 색으로 테두리·바탕·건물 착색 */
+/* 내가 산 상권 — 바탕색은 칠하지 않는다(칸 배경은 기본 그대로). 누구 땅인지는 아래 소유자 색 뱃지로 구분한다. */
 .tile.owned {
-  border: 1px solid color-mix(in srgb, var(--o) 55%, #FFFFFF);
-  background: color-mix(in srgb, var(--o) 9%, #FFFFFF);
+  border: 1px solid #E4DDCC;
+  background: #FFFFFF;
 }
-.tile.owned .t-name { color: color-mix(in srgb, var(--o) 60%, #191F28); }
+.tile.owned .t-name { color: #191F28; }
 
-/* 소유자 이름 태그 — 땅만 사 둔 0단계에도 누구 땅인지 글자로 보인다 */
+/* 소유자 뱃지(이름) + 통행료 인상률 — 칸 안에 한 줄로 나란히 */
+.t-badges {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--ts) * .045);
+  width: 100%;
+  min-width: 0;
+  margin-top: calc(var(--ts) * .03);
+}
 .t-owner {
-  display: block;
-  max-width: 100%;
-  margin: calc(var(--ts) * .02) auto 0;
-  padding: 0 calc(var(--ts) * .035);
-  border-radius: 3px;
-  font-size: calc(var(--ts) * .12);
-  font-weight: 800;
-  line-height: 1.25;
-  letter-spacing: -.05em;
+  max-width: 64%;
+  padding: calc(var(--ts) * .008) calc(var(--ts) * .05);
+  border-radius: calc(var(--ts) * .075);
+  font-size: calc(var(--ts) * .112);
+  font-weight: 850;
+  line-height: 1.2;
+  letter-spacing: -.045em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   text-align: center;
-  color: color-mix(in srgb, var(--o) 78%, #10131A);
-  background: color-mix(in srgb, var(--o) 16%, #FFFFFF);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--o) 34%, transparent);
+  color: #FFFFFF;
+  background: var(--o, #3182F6);
+  box-shadow: 0 1px 1px rgba(25, 31, 40, .18);
+}
+.t-boost {
+  flex: none;
+  padding: calc(var(--ts) * .008) calc(var(--ts) * .042);
+  border-radius: calc(var(--ts) * .075);
+  font-size: calc(var(--ts) * .108);
+  font-weight: 900;
+  line-height: 1.2;
+  letter-spacing: -.03em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: #0B7A54;
+  background: #E6F8EF;
+  box-shadow: inset 0 0 0 1px #9FE3C4;
+}
+
+/* 통행료 인상 쿠폰 사용 모드 — 내 상권 칸만 밝게, 나머지는 흐리게 */
+#board .tile.boost-pick {
+  cursor: pointer;
+  outline: 2px solid #10B981;
+  outline-offset: -2px;
+  animation: boostPulse 1.15s ease-in-out infinite;
+}
+#board .tile.boost-pick:hover, #board .tile.boost-pick:active { outline-style: solid; filter: brightness(1.06); }
+#board .tile.boost-dim { opacity: .4; filter: grayscale(.4); cursor: not-allowed; }
+@keyframes boostPulse {
+  0%, 100% { box-shadow: inset 0 0 0 0 rgba(16, 185, 129, 0); }
+  50% { box-shadow: inset 0 0 0 2px rgba(16, 185, 129, .42); }
 }
 
 /* 플레이어 말 */

@@ -15,6 +15,21 @@ export const SKIP_CARDS = {
   skip50:  { icon: '🎫', name: '통행료 50% 할인권' },
   skip30:  { icon: '🏷️', name: '통행료 30% 할인권' },
 };
+// 통행료 인상 쿠폰 — 내 상권 1곳의 인상률(tollBoostPct)을 누적해서 올린다.
+// 인상률은 그 땅의 '기본 통행료(단계·독점 반영)'에 곱해지므로, 나중에 건물을 더 짓거나 매각해도 자동 적용된다.
+export const TOLL_BOOST_CARDS = {
+  boost10:  { icon: '📈', name: '통행료 +10% 인상 쿠폰',  pct: 10 },
+  boost30:  { icon: '📊', name: '통행료 +30% 인상 쿠폰',  pct: 30 },
+  boost50:  { icon: '💹', name: '통행료 +50% 인상 쿠폰',  pct: 50 },
+  boost100: { icon: '🚀', name: '통행료 +100% 인상 쿠폰', pct: 100 },
+};
+export const BOOST_KINDS = Object.keys(TOLL_BOOST_CARDS);
+// 3단계 건물 재도착 — 보유 현금의 10%를 투자해 그 땅 통행료를 +5% 인상
+export const INVEST_RATE = 0.10;
+export const INVEST_BOOST = 5;
+export function investCostOf(player) {
+  return Math.max(1, Math.round((player && player.cash ? player.cash : 0) * INVEST_RATE));
+}
 export const LOAN_MIN = 10;       // 은행 대출 최소 금액 (만원)
 export const LOAN_MAX = 1000;     // 은행 대출 최대 금액 (만원)
 export const LOAN_DEFAULT = 200;  // 여유 있을 때 기본 제안 금액 (만원)
@@ -107,7 +122,7 @@ export const AI_TYPES = {
   collector:  { id: 'collector',  name: '수집가', reserve: 150, buyout: 0.8, build: 0.9 },
 };
 
-// ── 랜덤 카드 덱 (20장) ────────────────────────────────────
+// ── 랜덤 카드 덱 (24장) ────────────────────────────────────
 // timing: 'keep' = 뽑은 뒤 보유했다가 통행료 모달에서 사용 · 'instant' = 뽑는 즉시 발동
 export const CARDS = [
   { id: 'c01', icon: '💰', title: '복지 포인트 적립',   text: '회사 복지 포인트가 들어왔습니다. +100만', fx: { cash: 100 }, timing: 'instant' },
@@ -130,6 +145,10 @@ export const CARDS = [
   { id: 'c18', icon: '🎊', title: '창립기념 복지',       text: '창립기념 복지 포인트가 지급됩니다. +60만', fx: { cash: 60 }, timing: 'instant' },
   { id: 'c19', icon: '🏚️', title: '최고가 상권 70% 강제 매각', text: '보유한 상권 중 자산가치가 가장 높은 1곳을 은행에 자산가치의 70%로 넘깁니다.', fx: { forceSell: 0.70 }, timing: 'instant' },
   { id: 'c20', icon: '💸', title: '최고가 상권 50% 강제 매각', text: '보유한 상권 중 자산가치가 가장 높은 1곳을 은행에 자산가치의 50%로 넘깁니다.', fx: { forceSell: 0.50 }, timing: 'instant' },
+  { id: 'c21', icon: '📈', title: '통행료 +10% 인상 쿠폰',  text: '내 상권 1곳의 통행료를 +10% 인상합니다. 쿠폰을 쓰면 보드에서 인상할 내 상권을 직접 고릅니다.', fx: { boost: 'boost10' }, timing: 'keep' },
+  { id: 'c22', icon: '📊', title: '통행료 +30% 인상 쿠폰',  text: '내 상권 1곳의 통행료를 +30% 인상합니다. 쿠폰을 쓰면 보드에서 인상할 내 상권을 직접 고릅니다.', fx: { boost: 'boost30' }, timing: 'keep' },
+  { id: 'c23', icon: '💹', title: '통행료 +50% 인상 쿠폰',  text: '내 상권 1곳의 통행료를 +50% 인상합니다. 쿠폰을 쓰면 보드에서 인상할 내 상권을 직접 고릅니다.', fx: { boost: 'boost50' }, timing: 'keep' },
+  { id: 'c24', icon: '🚀', title: '통행료 +100% 인상 쿠폰', text: '내 상권 1곳의 통행료를 +100% 인상합니다. 쿠폰을 쓰면 보드에서 인상할 내 상권을 직접 고릅니다.', fx: { boost: 'boost100' }, timing: 'keep' },
 ];
 export const CARD_BY_ID = Object.fromEntries(CARDS.map((c) => [c.id, c]));
 
@@ -146,8 +165,23 @@ export function potShareOf(amount) {
   return Math.round(amount * POT_RATE);
 }
 
-export function tollOf(tileIdx, level, monopoly) {
-  return Math.round(TILES[tileIdx].price * TOLL_RATE[level] * (monopoly ? 2 : 1));
+// boostPct: 그 칸에 누적된 통행료 인상률(%). 기본 통행료(단계 + 독점 ×2)에 (1 + pct/100)을 곱한다.
+export function tollOf(tileIdx, level, monopoly, boostPct = 0) {
+  const base = TILES[tileIdx].price * TOLL_RATE[level] * (monopoly ? 2 : 1);
+  return Math.round(base * (1 + (Number(boostPct) || 0) / 100));
+}
+// 그 칸 소유자가 누적한 통행료 인상률(%) — 소유권이 사라지면 0
+export function boostOf(state, tileIdx) {
+  const owner = tileOwner(state, tileIdx);
+  if (!owner || !owner.tollBoost) return 0;
+  return owner.tollBoost[tileIdx] || 0;
+}
+// 그 칸의 지금 통행료 (단계·독점·인상률 모두 반영) — 화면·정산 공용
+export function tollFor(state, tileIdx) {
+  const owner = tileOwner(state, tileIdx);
+  if (!owner) return 0;
+  const t = TILES[tileIdx];
+  return tollOf(tileIdx, owner.props[tileIdx], ownsGroup(state, owner, t.g), boostOf(state, tileIdx));
 }
 export function sellValue(tileIdx, level) {
   return Math.round(valueOf(tileIdx, level) * SELL_RATE);
@@ -267,8 +301,14 @@ export function createGame(mode, players) {
       skip100: 0,          // 통행료 100% 면제권 (보유 후 사용)
       skip50: 0,           // 통행료 50% 할인권
       skip30: 0,           // 통행료 30% 할인권
+      boost10: 0,          // 통행료 +10% 인상 쿠폰 (보유 후 사용)
+      boost30: 0,          // 통행료 +30% 인상 쿠폰
+      boost50: 0,          // 통행료 +50% 인상 쿠폰
+      boost100: 0,         // 통행료 +100% 인상 쿠폰
+      tollBoost: {},       // { 칸번호: 누적 인상률% } — 소유권이 사라지면 함께 지운다
       loan: 0,
       loanTurns: 0,
+      loanGrace: false,    // 대출받은 그 턴은 상환 기한에 세지 않는다 (턴이 끝나도 3턴 그대로)
       loanUsed: false,
       props: {},
       bankrupt: false,
@@ -278,6 +318,8 @@ export function createGame(mode, players) {
     deck: shuffle(CARDS.map((c) => c.id)),
     discard: [],
     dinnerPot: 0,
+    boostSeq: 0,         // 통행료 인상 알림 연출용 증가 번호
+    lastBoost: null,     // { seq, pid, tile, name, add, total } — 인상이 일어난 마지막 기록
     log: [],
     chat: [],
     winnerId: null,
@@ -315,6 +357,17 @@ function moveBy(state, p, steps) {
   }
 }
 
+// 통행료 인상률을 누적하고 알림 기록을 남긴다 (쿠폰·3단계 투자 공용)
+function addTollBoost(state, p, tile, add) {
+  if (!p.tollBoost) p.tollBoost = {};
+  const total = (p.tollBoost[tile] || 0) + add;
+  p.tollBoost[tile] = total;
+  state.boostSeq = (state.boostSeq | 0) + 1;
+  state.lastBoost = { seq: state.boostSeq, pid: p.id, tile, name: TILES[tile].name, add, total };
+  addLog(state, '📈', p.name, `${TILES[tile].name} 통행료 +${add}% 인상 (누적 +${total}%)`);
+  return total;
+}
+
 function afterResolve(state) {
   if (state.status !== 'playing') return;
   const p = currentPlayer(state);
@@ -342,7 +395,11 @@ function finishTurn(state) {
     return;
   }
   const prevP = state.players[state.turn];
-  if (prevP && prevP.loan > 0) prevP.loanTurns = Math.max(0, (prevP.loanTurns || 0) - 1);
+  if (prevP && prevP.loan > 0) {
+    // 대출받은 바로 그 턴은 차감하지 않는다 — 대출 직후 턴이 끝나도 '3턴 남음' 유지
+    if (prevP.loanGrace) prevP.loanGrace = false;
+    else prevP.loanTurns = Math.max(0, (prevP.loanTurns || 0) - 1);
+  }
   const n = state.players.length;
   let idx = state.turn;
   let found = false;
@@ -440,6 +497,7 @@ function declareBankrupt(state, p, creditor) {
   }
   p.cash = 0;
   p.props = {};
+  p.tollBoost = {};
   p.releaseCards = 0;
   p.skip100 = 0;
   p.skip50 = 0;
@@ -447,6 +505,7 @@ function declareBankrupt(state, p, creditor) {
   p.jail = 0;
   p.loan = 0;
   p.loanTurns = 0;
+  p.loanGrace = false;
   if (checkLastStanding(state)) return;
   if (c && checkThreeColor(state, c)) return;
 }
@@ -505,13 +564,15 @@ function resolveLanding(state, p) {
         // 내 땅·상권에 다시 도착 — 다음 단계 건설 모달
         state.phase = 'build';
         state.pending = { playerId: p.id, tile: p.pos, level: lv, cost: costOf(p.pos, lv + 1) };
+      } else if (p.cash > 0) {
+        // 3단계(본사 타워) 재도착 — 현금 10%를 투자해 통행료 +5% 인상
+        state.phase = 'invest';
+        state.pending = { playerId: p.id, tile: p.pos, cost: investCostOf(p), boost: INVEST_BOOST };
       } else {
         afterResolve(state);
       }
     } else {
-      const lv = owner.props[p.pos];
-      const mono = ownsGroup(state, owner, t.g);
-      const toll = tollOf(p.pos, lv, mono);
+      const toll = tollFor(state, p.pos);
       state.phase = 'toll';
       state.pending = { playerId: p.id, tile: p.pos, ownerId: owner.id, toll };
     }
@@ -549,6 +610,14 @@ function drawCard(state, p) {
     addLog(state, card.icon, p.name, `랜덤 카드 · ${card.title} (통행료 카드 ${p[kind]}장)`);
     state.currentCard.note = `통행료 모달에서 바로 사용 · 보유 ${p[kind]}장`;
   }
+  if (fx.boost) {
+    const kind = fx.boost;
+    if (Object.prototype.hasOwnProperty.call(TOLL_BOOST_CARDS, kind)) {
+      p[kind] = (p[kind] || 0) + 1;
+      addLog(state, card.icon, p.name, `랜덤 카드 · ${card.title} (인상 쿠폰 ${p[kind]}장)`);
+      state.currentCard.note = `보유함에서 사용 · 내 상권 1곳 통행료 +${TOLL_BOOST_CARDS[kind].pct}%`;
+    }
+  }
   if (fx.forceSell) {
     // 최고가 상권 1곳을 은행에 자산가치의 70%·50%만 받고 즉시 강제 매각
     const owned = Object.keys(p.props).map(Number);
@@ -563,6 +632,7 @@ function drawCard(state, p) {
       const val = valueOf(best, lv);
       const gain = Math.round(val * fx.forceSell);
       delete p.props[best];
+      if (p.tollBoost) delete p.tollBoost[best];
       p.cash += gain;
       addLog(state, card.icon, p.name, `랜덤 카드 · ${card.title} — ${TILES[best].name} 매각(자산가치의 ${pct}%)`, gain);
       state.currentCard.note = `${TILES[best].name} ${lv === 0 ? '땅' : LEVEL_NAMES[lv]} 매각 · 자산가치 ${won(val)}의 ${pct}%`;
@@ -714,8 +784,7 @@ export function applyAction(state, actorId, action) {
       const owner = tileOwner(state, tile);
       if (!owner || owner.id === p.id) { afterResolve(state); return done(); }
       p[kind]--;
-      const lv = owner.props[tile];
-      const toll = tollOf(tile, lv, ownsGroup(state, owner, TILES[tile].g));
+      const toll = tollFor(state, tile);
       const pay = Math.round(toll * (1 - SKIP_RATE[kind]));
       const label = `${TILES[tile].name} ${SKIP_CARDS[kind].name} 사용`;
       if (pay <= 0) {
@@ -734,13 +803,45 @@ export function applyAction(state, actorId, action) {
       }
       return done();
     }
+    case 'use_boost': {
+      // 통행료 인상 쿠폰 — 내 턴(주사위 굴리기 전)에 보드에서 내 상권 1곳을 골라 인상률을 누적한다
+      if (phase !== 'idle') return fail('지금은 인상 쿠폰을 쓸 수 없습니다');
+      const kind = String(action.kind || '');
+      if (!Object.prototype.hasOwnProperty.call(TOLL_BOOST_CARDS, kind)) return fail('상세한 쿠폰 종류가 필요합니다');
+      if ((p[kind] || 0) <= 0) return fail(`${TOLL_BOOST_CARDS[kind].name}이(가) 없습니다`);
+      const tile = Number(action.tile);
+      if (!Number.isInteger(tile) || tile < 0 || tile >= TILE_COUNT) return fail('인상할 칸을 선택해 주세요');
+      if (!ownsTile(p, tile) || TILES[tile].kind !== 'prop') return fail('내 상권 칸만 인상할 수 있습니다');
+      p[kind]--;
+      addTollBoost(state, p, tile, TOLL_BOOST_CARDS[kind].pct);
+      return done();
+    }
+    case 'invest_boost': {
+      // 3단계 재도착 — 보유 현금의 10%를 투자해 그 땅 통행료 +5%
+      if (phase !== 'invest' || !state.pending || state.pending.playerId !== p.id) return fail('지금은 투자할 수 없습니다');
+      const tile = state.pending.tile;
+      if (!ownsTile(p, tile)) return fail('내 상권이 아닙니다');
+      const cost = investCostOf(p);
+      if (cost <= 0 || p.cash < cost) return fail('현금이 부족합니다');
+      p.cash -= cost;
+      addTollBoost(state, p, tile, INVEST_BOOST);
+      addLog(state, '🏢', p.name, `${TILES[tile].name} 통행료 인상 투자`, -cost);
+      afterResolve(state);
+      return done();
+    }
+    case 'invest_pass': {
+      if (phase !== 'invest' || !state.pending || state.pending.playerId !== p.id) return fail('지금은 건너뛸 수 없습니다');
+      addLog(state, '➡️', p.name, `${TILES[state.pending.tile].name} 통행료 인상 투자를 건너뜀`);
+      afterResolve(state);
+      return done();
+    }
     case 'pay_toll': {
       if (phase !== 'toll' || !state.pending || state.pending.playerId !== p.id) return fail('지금은 통행료를 낼 수 없습니다');
       const tile = state.pending.tile;
       const owner = tileOwner(state, tile);
       if (!owner || owner.id === p.id) { afterResolve(state); return done(); }
       const lv = owner.props[tile];
-      const toll = tollOf(tile, lv, ownsGroup(state, owner, TILES[tile].g));
+      const toll = tollFor(state, tile);
       if (p.cash >= toll) {
         p.cash -= toll;
         owner.cash += toll;
@@ -827,6 +928,7 @@ export function applyAction(state, actorId, action) {
       const lv = p.props[tile];
       const price = sellValue(tile, lv);
       delete p.props[tile];
+      if (p.tollBoost) delete p.tollBoost[tile]; // 소유권이 사라지면 인상률도 0으로 초기화
       p.cash += price;
       addLog(state, '🏷️', p.name, `${TILES[tile].name} ${lv === 0 ? '땅' : '상권'} 매각`, price);
       return done();
@@ -851,7 +953,11 @@ export function applyAction(state, actorId, action) {
       const tiles = Object.keys(p.props).map(Number);
       if (!tiles.length) return fail('매각할 상권이 없습니다');
       let total = 0;
-      for (const tile of tiles) { total += sellValue(tile, p.props[tile]); delete p.props[tile]; }
+      for (const tile of tiles) {
+        total += sellValue(tile, p.props[tile]);
+        delete p.props[tile];
+        if (p.tollBoost) delete p.tollBoost[tile];
+      }
       p.cash += total;
       addLog(state, '🏷️', p.name, '보유 상권 전부 매각', total);
       return done();
@@ -865,6 +971,7 @@ export function applyAction(state, actorId, action) {
       if (!Number.isFinite(amount) || amount < LOAN_MIN || amount > LOAN_MAX) return fail(`대출은 ${LOAN_MIN}만~${LOAN_MAX}만 사이로 입력해 주세요`);
       p.loan = amount;
       p.loanTurns = LOAN_TURNS;
+      p.loanGrace = true;
       p.loanUsed = true;
       p.cash += amount;
       addLog(state, '🏦', p.name, `은행 대출 (${LOAN_TURNS}턴 내 상환)`, amount);
@@ -879,6 +986,7 @@ export function applyAction(state, actorId, action) {
       addLog(state, '🏦', p.name, '은행 대출 상환', -p.loan);
       p.loan = 0;
       p.loanTurns = 0;
+      p.loanGrace = false;
       return done();
     }
 
@@ -887,7 +995,7 @@ export function applyAction(state, actorId, action) {
       const { amount, creditor, reason } = state.pending;
       if (p.cash < amount) return fail('현금이 아직 부족합니다');
       p.cash -= amount;
-      if (state.pending.loanRepay) { p.loan = 0; p.loanTurns = 0; }
+      if (state.pending.loanRepay) { p.loan = 0; p.loanTurns = 0; p.loanGrace = false; }
       if (creditor === 'pot') {
         state.dinnerPot += potShareOf(amount);
         addLog(state, '🍖', '', `회식비 적립금 ${won(state.dinnerPot)} (세금의 ${Math.round(POT_RATE * 100)}%)`);
@@ -933,6 +1041,19 @@ export function addSystemLog(state, em, text) {
   addLog(state, em, '', text);
 }
 
+// AI — 쓸 만한 통행료 인상 쿠폰이 있으면 가장 통행료가 높은 내 상권에 쓴다 (매 턴 하나씩 소모)
+function aiBoostAction(state, player) {
+  const kinds = BOOST_KINDS.filter((k) => (player[k] || 0) > 0)
+    .sort((a, b) => TOLL_BOOST_CARDS[b].pct - TOLL_BOOST_CARDS[a].pct);
+  if (!kinds.length) return null;
+  const owned = Object.keys(player.props || {}).map(Number).filter((i) => TILES[i].kind === 'prop');
+  if (!owned.length) return null;
+  let best = owned[0];
+  for (const t of owned) if (tollFor(state, t) > tollFor(state, best)) best = t;
+  if (tollFor(state, best) < 24) return null; // 0단계 저가 상권은 인상 이득이 작아 아직 아낀다
+  return { type: 'use_boost', kind: kinds[0], tile: best };
+}
+
 export function aiChooseAction(state, player) {
   // AI 플레이어와, 온라인에서 잠수(AFK)로 AI 대행 전환된 사람 플레이어 모두에게 AI 판단을 적용한다
   if (!state || state.status !== 'playing' || !player || (!player.isAI && !player.afk)) return null;
@@ -947,6 +1068,8 @@ export function aiChooseAction(state, player) {
       if (player.cash > JAIL_FINE + 350) return { type: 'jail_pay' };
       return { type: 'roll' };
     }
+    const boostAct = aiBoostAction(state, player);
+    if (boostAct) return boostAct;
     return { type: 'roll' };
   }
   if (phase === 'buy') {
@@ -976,6 +1099,14 @@ export function aiChooseAction(state, player) {
     let want = after >= cfg.reserve * cfg.build;
     if (ownsGroup(state, player, TILES[tile].g) && after >= 0) want = true;
     return want ? { type: 'build', tile } : { type: 'build_pass' };
+  }
+  if (phase === 'invest') {
+    // 3단계 재도착 — 현금 여유가 있을 때만 통행료 +5% 투자
+    const cost = investCostOf(player);
+    const after = player.cash - cost;
+    let want = after >= cfg.reserve;
+    if (ownsGroup(state, player, TILES[state.pending.tile].g) && after >= 40) want = true;
+    return want ? { type: 'invest_boost' } : { type: 'invest_pass' };
   }
   if (phase === 'toll') {
     // 강제 인수 없음 — 보유한 통행료 카드(100·50·30%)를 고액 통행료에 맞게 쓰고, 아니면 낸다

@@ -751,7 +751,7 @@ button { -webkit-tap-highlight-color: transparent; }
 #fxMoney .money-float { position: fixed; transform: translate(-50%, 0); font-size: 12.5px; font-weight: 900; padding: 3px 8px; border-radius: 999px; white-space: nowrap; letter-spacing: -.02em; box-shadow: 0 4px 12px rgba(15, 23, 42, .18); }
 #fxMoney .money-float.plus { color: #0B7A54; background: #E6F8EF; border: 1.5px solid #9FE3C4; }
 #fxMoney .money-float.minus { color: #B42318; background: #FEECEB; border: 1.5px solid #FDA29B; }
-#fxMoney .money-banner { position: fixed; transform: translate(-50%, -50%); display: inline-flex; align-items: center; justify-content: center; gap: 6px; max-width: min(92vw, 620px); padding: 8px 14px; border-radius: 999px; background: rgba(25, 31, 40, .94); color: #fff; font-size: 13px; font-weight: 800; letter-spacing: -.03em; white-space: nowrap; box-shadow: 0 10px 26px rgba(15, 23, 42, .34); }
+#fxMoney .money-banner { position: static; transform: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; max-width: 100%; padding: 8px 14px; border-radius: 999px; background: rgba(25, 31, 40, .94); color: #fff; font-size: 13px; font-weight: 800; letter-spacing: -.03em; white-space: nowrap; box-shadow: 0 10px 26px rgba(15, 23, 42, .34); }
 #fxMoney .mb-arrow { color: #FFD43B; font-weight: 900; }
 #fxMoney .mb-sep { opacity: .45; }
 #fxMoney .mb-desc { font-weight: 750; overflow: hidden; text-overflow: ellipsis; }
@@ -762,6 +762,47 @@ button { -webkit-tap-highlight-color: transparent; }
   #fxMoney .money-banner { font-size: 11.5px; padding: 7px 10px; gap: 4px; max-width: calc(100vw - 20px); }
   #fxMoney .money-float { font-size: 11.5px; padding: 2px 7px; }
   #fxMoney .money-chip { font-size: 16px; }
+}
+
+/* 여러 줄 동시 표시 — 한 턴에 여러 건의 돈 이동·인상 알림이 생겨도 겹치지 않게 세로로 쌓는다 */
+#fxMoneyStack {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: max-content;
+  max-width: min(92vw, 620px);
+  pointer-events: none;
+}
+#fxMoney .boost-banner {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #0E9F6E, #047857);
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -.03em;
+  white-space: nowrap;
+  box-shadow: 0 10px 26px rgba(4, 120, 87, .34), inset 0 0 0 1.5px rgba(255, 255, 255, .2);
+}
+#fxMoney .boost-banner .bb-ic { font-size: 15px; line-height: 1; }
+#fxMoney .boost-banner .bb-tile { font-weight: 900; }
+#fxMoney .boost-banner .bb-sep { opacity: .55; }
+#fxMoney .boost-banner .bb-txt b { color: #FFE36A; font-weight: 900; }
+#fxMoney .boost-banner .bb-total { font-size: 11.5px; font-weight: 800; opacity: .92; font-variant-numeric: tabular-nums; }
+@media (max-width: 480px) {
+  #fxMoneyStack { gap: 5px; max-width: calc(100vw - 16px); }
+  #fxMoney .boost-banner { font-size: 11.5px; padding: 7px 10px; gap: 4px; }
+  #fxMoney .boost-banner .bb-total { font-size: 10.5px; }
 }
 
 /* 랜덤 카드 공개 배너 — 뽑은 사람 외 화면에도 어떤 카드가 나왔는지 잠깐 (클릭은 막지 않음) */
@@ -1005,3 +1046,65 @@ button { -webkit-tap-highlight-color: transparent; }
   .game-top { padding: 0 6px; gap: 5px; }
   .gt-right { gap: 4px; }
 }
+
+/* ══════════════════ 통행료 인상 (쿠폰 · 3단계 투자) ══════════════════ */
+/* 보유함 — 인상 쿠폰 줄과 [사용] 버튼 */
+.timing-badge.boost { background: #E6F8EF; color: #0B7A54; border: 1px solid #9FE3C4; }
+.hand-card .hc-use {
+  margin-left: 6px;
+  flex: none;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 0;
+  background: #0E9F6E;
+  color: #FFFFFF;
+  font-size: 11.5px;
+  font-weight: 850;
+  letter-spacing: -.02em;
+  white-space: nowrap;
+  box-shadow: 0 2px 0 #047857;
+}
+.hand-card .hc-use:active { transform: translateY(1px); box-shadow: 0 1px 0 #047857; }
+.hand-card .hc-use[disabled] { background: #D6DCE4; color: #8B95A1; box-shadow: none; }
+.hand-card .hc-use[disabled]:active { transform: none; }
+.hand-boosts .hand-card { background: #F2FBF6; border-color: #BFE9D4; }
+.hand-boosts .hand-card.zero { background: #F7F8FA; border-color: var(--line-soft); }
+
+/* 모달 안 인상률 칩 */
+.boost-chip { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 999px; background: #E6F8EF; color: #0B7A54; border: 1px solid #9FE3C4; font-size: 10.5px; font-weight: 850; letter-spacing: -.02em; white-space: nowrap; }
+.ct-boost { font-size: 11px; font-weight: 850; color: #0B7A54; background: #E6F8EF; border-radius: 999px; padding: 1px 6px; white-space: nowrap; }
+
+/* 보드에서 인상할 내 상권을 고르는 안내 */
+.boost-pick-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  font-weight: 900;
+  color: #047857;
+  background: #E9FBF3;
+  border: 1.5px solid #9FE3C4;
+  padding: calc(var(--bw) * .016) calc(var(--bw) * .03);
+  border-radius: 14px;
+  letter-spacing: -.03em;
+  white-space: nowrap;
+  animation: warpHintIn .3s ease-out both;
+}
+.boost-pick-hint .bph-main { font-size: calc(var(--bw) * .034); }
+.boost-pick-hint .bph-sub { font-size: calc(var(--bw) * .026); font-weight: 750; color: #0B7A54; opacity: .85; }
+.boost-cancel {
+  width: 100%;
+  height: 30px;
+  margin-top: 5px;
+  border-radius: 10px;
+  border: 1.5px solid #EADFC2;
+  background: #FFFFFF;
+  color: #7A5A00;
+  font-size: 12px;
+  font-weight: 850;
+  letter-spacing: -.02em;
+}
+.invest-modal .m-desc { font-size: 12px; font-weight: 650; color: var(--sub); line-height: 1.5; margin: 2px 0 4px; }
+.invest-modal .amount-cards .amt-card.due b { color: #0B7A54; }
