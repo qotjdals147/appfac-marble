@@ -124,7 +124,7 @@
 .corner-train { background: linear-gradient(160deg, #E4F3FF, #C1E2FF); color: #0B4A8F; border-top-left-radius: calc(var(--bw) * .036); }
 .corner-dinner { background: linear-gradient(160deg, #FFEBD6, #FFD2A5); color: #7A3B00; border-top-right-radius: calc(var(--bw) * .036); }
 
-/* ── 특수 칸 (복지 카드 ×4 · 세금 납부 ×2) ── */
+/* ── 특수 칸 (랜덤 카드 ×4 · 세금 납부 ×2) ── */
 .special {
   padding: calc(var(--ts) * .09) 1px;
   justify-content: center;

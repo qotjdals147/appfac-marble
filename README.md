@@ -15,7 +15,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 보드 | 9×9 테두리 32칸 — 모서리 4(월급날·야근지옥·회식비·고속열차) + 8색 상권 22 + 복지 카드 4 + 세금 2 |
+| 보드 | 9×9 테두리 32칸 — 모서리 4(월급날·야근지옥·회식비·고속열차) + 8색 상권 22 + 랜덤 카드 4 + 세금 2 |
 | 시작 자금 | ₩1,000만 |
 | 주사위 | 2개. 더블이면 한 번 더, 3연속 더블은 야근지옥행 |
 | 월급 | 월급날을 지나거나 도착하면 +₩200만 |
@@ -25,9 +25,11 @@
 | 매각 | 건물만 1단계씩 매각(해당 단계 건설비 × 80%, 3→2→1→0) · 상권 전체 매각(자산가치 × 80%) · 보유 상권 일괄 매각 |
 | 은행 대출 | 한 판에 1인 1회 ₩300만 · 3턴 안에 상환(기한 도래 시 자동 상환, 부족하면 debt→매각/파산) |
 | 야근지옥 | 3턴 휴식 — 더블 굴리기 · 보석금 ₩50만 · 야근 면제권으로 탈출 |
-| 회식비 | 세금(현금의 10%, 최소 ₩50만)과 복지 카드로 쌓인 적립금을 수령 |
+| 회식비 | 세금(현금의 10%, 최소 ₩50만)과 랜덤 카드로 쌓인 적립금을 수령 |
+| 랜덤 카드 | 20장 덱 — **⚡ 즉시 발동**(현금 ±, 야근지옥·월급날 이동, 최고가 상권 70%·50% 강제 매각)과 **🎒 보유 후 사용**(야근 면제권, 통행료 100% 면제권·50% 할인권·30% 할인권)으로 나뉜다 |
+| 통행료 카드 | 통행료 모달에서 보유한 100%/50%/30% 카드 중 골라 사용 — 면제분을 뺀 나머지만 납부(AI도 보유 시 고액 통행료에 사용) |
+| 강제 매각 카드 | 보유 상권 중 자산가치 최고 1곳을 은행에 자산가치의 70%/50%만 받고 즉시 매각 (보유 상권 0곳이면 로그만 남기고 넘김) |
 | 고속열차 | 원하는 칸 하나로 워프 (도착 칸 효과 적용) |
-| 복지 카드 | 16종 덱 — 현금 ±, 야근/통행료 면제권, 야근지옥행, 월급날행, 상대와 주고받기 등 |
 | 클래식 | 마지막 1인 승리 |
 | 15턴 스피드전 | 전체 15턴 종료 시 총자산(현금+상권가치) 1위 승리 |
 | 3색 독점 승리 | 8색 그룹 중 3색 독점 즉시 승리 (파산도 탈락) |
@@ -46,7 +48,7 @@ worker/src/rules.js   규칙 엔진 원본 (브라우저·Worker 공용 ES 모�
 worker/src/index.js   Worker 라우트 + MarbleLobby / MarbleRoom Durable Object
 worker/wrangler.toml  Worker 배포 설정 (DO SQLite 마이그레이션 포함)
 privacy/ terms/       개인정보처리방침 · 이용약관
-tools/                e2e_local.py · e2e_online.py · make_og.py · sync_rules.py
+tools/                e2e_local.py · e2e_online.py · e2e_cards.py · make_og.py · sync_rules.py · build_zip.py
 ads.txt robots.txt sitemap.xml google40c25099bad94a85.html _headers og.png
 ```
 
@@ -67,6 +69,7 @@ ads.txt robots.txt sitemap.xml google40c25099bad94a85.html _headers og.png
 node tools/unit_rules.mjs                                      # 규칙 엔진 단위 검증(0단계 땅·건설·매각·대출·AI)
 bash tools/run_with_servers.sh python3 tools/e2e_local.py      # 솔로 AI · 연출/자동턴 · 정통룰 · PC/모바일 레이아웃
 bash tools/run_with_servers.sh python3 tools/e2e_online.py     # 온라인 3인 동기화 · 관전 · AI 추가 · 비밀방 · 초대 전용
+bash tools/run_with_servers.sh python3 tools/e2e_cards.py      # 랜덤 카드 — 즉시 발동/보유 후 사용 배지 · 통행료 카드 3종 선택 · 보유함
 python3 tools/e2e_live.py                                      # 라이브(pages.dev + workers.dev) 점검
 ```
 

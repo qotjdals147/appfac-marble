@@ -1,7 +1,7 @@
 // 앱팩마블 — 규칙 엔진 단위 검증 (node tools/unit_rules.mjs)
 // 0단계 땅 + 1~3단계 건물 · 대출 · 건물만 매각 · 일괄 매각 · 자동 상환 · lastRoll 연출 기록
 import {
-  createGame, applyAction, aiChooseAction,
+  createGame, applyAction, aiChooseAction, CARDS,
   LOAN_MIN, LOAN_MAX, LOAN_TURNS, AFK_MS, markAfk, costOf, valueOf, sellValue, sellBuildingValue, tollOf, ownsTile, TILES,
 } from '../worker/src/rules.js';
 
@@ -302,6 +302,132 @@ function newGame2() {
   markAfk(st2, 'p1', true);
   const a2 = aiChooseAction(st2, st2.players[0]);
   ok('afk 사람 buy 단계 → buy/pass', a2 && (a2.type === 'buy' || a2.type === 'pass'), JSON.stringify(a2));
+}
+
+// ── 9) 랜덤 카드: 통행료 100% 면제권 · 50% 할인권 · 30% 할인권 ──
+{
+  const toll = tollOf(1, 3, false); // 성수동 3단계 154만
+  function tollState(kind, n, cash) {
+    const st = newGame2();
+    st.players[0].props[1] = 3;
+    st.players[1].cash = cash;
+    st.players[1][kind] = n;
+    st.turn = 1;
+    st.phase = 'toll';
+    st.pending = { playerId: 'p2', tile: 1, ownerId: 'p1', toll };
+    return st;
+  }
+  {
+    const st = tollState('skip100', 1, 100);
+    const before = st.players[1].cash;
+    const r = applyAction(st, 'p2', { type: 'use_skip', kind: 'skip100' });
+    ok('100% 면제권 → 통행료 0 (현금 그대로)', r.ok && st.players[1].cash === before && st.players[0].cash === 1000 && st.players[1].skip100 === 0,
+      `cash=${st.players[1].cash} owner=${st.players[0].cash} n=${st.players[1].skip100}`);
+    ok('100% 면제 후 phase 종료', st.phase === 'end' || st.phase === 'idle', st.phase);
+  }
+  {
+    const st = tollState('skip50', 1, 500);
+    const before = st.players[1].cash;
+    const pay = Math.round(toll * 0.5);
+    const r = applyAction(st, 'p2', { type: 'use_skip', kind: 'skip50' });
+    ok('50% 할인권 → 절반만 납부', r.ok && pay === 77 && st.players[1].cash === before - pay && st.players[0].cash === 1000 + pay && st.players[1].skip50 === 0,
+      `pay=${pay} cash=${st.players[1].cash}`);
+  }
+  {
+    const st = tollState('skip30', 1, 500);
+    const before = st.players[1].cash;
+    const pay = Math.round(toll * 0.7);
+    const r = applyAction(st, 'p2', { type: 'use_skip', kind: 'skip30' });
+    ok('30% 할인권 → 70%만 납부', r.ok && pay === 108 && st.players[1].cash === before - pay && st.players[0].cash === 1000 + pay,
+      `pay=${pay} cash=${st.players[1].cash}`);
+  }
+  {
+    const st = tollState('skip50', 0, 500);
+    ok('보유하지 않은 카드 사용 거부', !applyAction(st, 'p2', { type: 'use_skip', kind: 'skip50' }).ok);
+    st.players[1].skip50 = 1;
+    ok('알 수 없는 카드 종류 거부', !applyAction(st, 'p2', { type: 'use_skip', kind: 'skip10' }).ok && st.players[1].skip50 === 1);
+  }
+  {
+    // 카드를 쓰고도 남은 통행료를 낼 현금이 없으면 debt 진입 (카드는 소모)
+    const st = tollState('skip50', 1, 10);
+    const r = applyAction(st, 'p2', { type: 'use_skip', kind: 'skip50' });
+    ok('50% 사용 후 현금 부족 → debt 진입', r.ok && st.phase === 'debt' && st.pending.amount === 77 && st.pending.creditor === 'p1' && st.players[1].skip50 === 0,
+      `${st.phase} ${JSON.stringify(st.pending)}`);
+    st.players[1].cash = 90;
+    ok('부족액 납부 후 종료', applyAction(st, 'p2', { type: 'debt_pay' }).ok && st.phase !== 'debt' && st.players[0].cash === 1077);
+  }
+  {
+    // AI: 현금 부족하면 큰 할인권부터, 현금이 넉넉하면 고액 통행료에만 쓴다
+    const st = createGame('classic', [{ id: 'p1', name: 'A' }, { id: 'ai-1', name: 'AI', isAI: true, aiType: 'balanced' }]);
+    const ai = st.players[1];
+    st.players[0].props[1] = 3;
+    st.turn = 1;
+    st.phase = 'toll'; st.pending = { playerId: 'ai-1', tile: 1, ownerId: 'p1', toll };
+    ai.cash = 100; ai.skip50 = 1; ai.skip30 = 1;
+    let a = aiChooseAction(st, ai);
+    ok('AI 현금 부족 → 50% 할인권 선택', a && a.type === 'use_skip' && a.kind === 'skip50', JSON.stringify(a));
+    ai.cash = 1000; ai.skip100 = 1;
+    a = aiChooseAction(st, ai);
+    ok('AI 고액 통행료 → 100% 면제권 선택', a && a.type === 'use_skip' && a.kind === 'skip100', JSON.stringify(a));
+    st.pending = { playerId: 'ai-1', tile: 1, ownerId: 'p1', toll: 28 };
+    a = aiChooseAction(st, ai);
+    ok('AI 저액 통행료 → 그냥 납부', a && a.type === 'pay_toll', JSON.stringify(a));
+  }
+}
+
+// ── 10) 랜덤 카드: 최고가 상권 70% · 50% 강제 매각 ──
+{
+  function cardDraw(deckId, props, cash) {
+    const st = newGame2();
+    const p = st.players[0];
+    p.props = { ...props };
+    p.cash = cash;
+    p.pos = 0;
+    st.deck = [deckId];
+    const restore = dice(1, 3); // 1+3 = 4칸(랜덤 카드)
+    const r = applyAction(st, 'p1', { type: 'roll' });
+    restore();
+    return { st, p, r };
+  }
+  {
+    // 성수동 3단계 자산가치 700 · 강남 땅 200 → 최고가 1곳(성수동)만 매각
+    const { st, p } = cardDraw('c19', { 1: 3, 17: 0 }, 100);
+    const expect = Math.round(valueOf(1, 3) * 0.7);
+    ok('70% 강제 매각 — 최고가 1곳만 매각', !ownsTile(p, 1) && ownsTile(p, 17) && p.cash === 100 + expect && expect === 490,
+      `props=${JSON.stringify(p.props)} cash=${p.cash} expect=${expect}`);
+    ok('70% 강제 매각 — 즉시 발동 카드', st.currentCard && st.currentCard.id === 'c19' && st.currentCard.timing === 'instant' && /성수동/.test(st.currentCard.note || ''),
+      `${JSON.stringify(st.currentCard)}`);
+    ok('카드 모달 대기 (phase card)', st.phase === 'card');
+  }
+  {
+    const { p } = cardDraw('c20', { 1: 3, 17: 0 }, 0);
+    const expect = Math.round(valueOf(1, 3) * 0.5);
+    ok('50% 강제 매각 — 자산가치 절반', !ownsTile(p, 1) && ownsTile(p, 17) && p.cash === expect && expect === 350, `cash=${p.cash}`);
+  }
+  {
+    // 1곳뿐인 상권도 매각된다 · 상권 0곳이면 로그만 남기고 넘긴다
+    const { p } = cardDraw('c20', { 5: 1 }, 0);
+    ok('상권 1곳만 있어도 최고가 매각', !ownsTile(p, 5),
+      `props=${JSON.stringify(p.props)}`);
+    const empty = cardDraw('c19', {}, 300);
+    const logs = empty.st.log.map((l) => l.text).join(' | ');
+    ok('보유 상권 0곳 → 매각 없이 통과', empty.p.cash === 300 && Object.keys(empty.p.props).length === 0 && logs.includes('매각할 상권이 없어 넘어갑니다'),
+      logs.slice(-80));
+  }
+}
+
+// ── 11) 랜덤 카드 덱 구성 ──
+{
+  const keep = CARDS.filter((c) => c.timing === 'keep');
+  const instant = CARDS.filter((c) => c.timing === 'instant');
+  ok('모든 카드에 timing 명시', keep.length + instant.length === CARDS.length && CARDS.length === 20, `${keep.length}+${instant.length}/${CARDS.length}`);
+  ok('보유 후 사용 4장 (야근 면제권 + 통행료 3종)', keep.length === 4 && keep.filter((c) => c.fx.skipType).length === 3);
+  ok('통행료 카드 종류 skip100/skip50/skip30', ['skip100', 'skip50', 'skip30'].every((k) => keep.some((c) => c.fx.skipType === k)));
+  ok('강제 매각 카드 2장 (70% · 50%)', instant.filter((c) => c.fx.forceSell === 0.7).length === 1 && instant.filter((c) => c.fx.forceSell === 0.5).length === 1);
+  ok('보드 4칸 이름 = 랜덤 카드', TILES.filter((t) => t.kind === 'card').length === 4 && TILES.filter((t) => t.kind === 'card').every((t) => t.name === '랜덤 카드'));
+  const st = newGame2();
+  ok('신규 플레이어 통행료 카드 0장', st.players[0].skip100 === 0 && st.players[0].skip50 === 0 && st.players[0].skip30 === 0 && !('skipToll' in st.players[0]));
+  ok('로그 접두어 랜덤 카드', st.log.length > 0 && !st.log.some((l) => /복지 카드/.test(l.text)));
 }
 
 console.log(`\n단위 검증 완료 — 실패 ${fails}`);

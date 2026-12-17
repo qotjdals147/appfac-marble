@@ -2,7 +2,7 @@
 import {
   TILES, GROUPS, GROUP_ORDER, GROUP_TILES, MODES, AVATARS, PLAYER_COLORS, REACTIONS,
   LEVEL_NAMES, TOLL_RATE, START_CASH, SALARY, JAIL_FINE, JAIL_TURNS, SPEED_TURNS, THREE_COLOR_GOAL, MAX_PLAYERS, TILE_COUNT,
-  LOAN_MIN, LOAN_MAX, LOAN_DEFAULT, LOAN_TURNS,
+  LOAN_MIN, LOAN_MAX, LOAN_DEFAULT, LOAN_TURNS, CARDS, SKIP_RATE, SKIP_CARDS,
   costOf, valueOf, tollOf, sellValue, sellBuildingValue, won,
   findPlayer, tileOwner, ownsGroup, groupOwner, groupOwnedCount, monopolyCount, totalAssets, propCount, rankedPlayers, currentPlayer,
   createGame, applyAction, aiChooseAction,
@@ -701,7 +701,7 @@ function activeGame() {
   return null;
 }
 
-function handCount(p) { return (p.releaseCards || 0) + (p.skipToll || 0); }
+function handCount(p) { return (p.releaseCards || 0) + (p.skip100 || 0) + (p.skip50 || 0) + (p.skip30 || 0); }
 function lvShort(lv) { return lv === 0 ? '땅' : `${lv}단계`; }
 function lvFull(lv) { return lv === 0 ? '땅 (건물 없음)' : `${lv}단계 ${LEVEL_NAMES[lv]}`; }
 
@@ -799,7 +799,7 @@ function currentTileChipHTML(state, cur) {
     const [col, fee] = map[t.variant] || ['#C8CDD4', ''];
     return `<i class="cc-band" style="background:${col}"></i><b class="cc-name">${t.name}</b><span class="cc-fee">${fee}</span>`;
   }
-  if (t.kind === 'card') return `<i class="cc-band" style="background:#F5B300"></i><b class="cc-name">복지 카드</b><span class="cc-fee">카드 <b>뽑기</b></span>`;
+  if (t.kind === 'card') return `<i class="cc-band" style="background:#F5B300"></i><b class="cc-name">랜덤 카드</b><span class="cc-fee">카드 <b>뽑기</b></span>`;
   if (t.kind === 'tax') return `<i class="cc-band" style="background:#E5484D"></i><b class="cc-name">세금 납부</b><span class="cc-fee">현금의 10%</span>`;
   return `<b class="cc-name">${t.name}</b>`;
 }
@@ -823,7 +823,7 @@ function currentTilePCHTML(state, cur) {
     const desc = { start: '출발 · 월급날을 지나거나 도착하면 월급', overtime: '3턴 휴식 · 더블·보석금·면제권으로 탈출', dinner: '세금·카드로 쌓인 회식비 적립금 수령', train: '원하는 칸 하나로 바로 이동' }[t.variant] || '';
     return `<div class="ct-name">${t.emoji} ${t.name}</div><div class="ct-meta"><span class="ct-lv">${desc}</span></div>`;
   }
-  if (t.kind === 'card') return `<div class="ct-name">🎁 복지 카드</div><div class="ct-meta"><span class="ct-lv">16종 효과 카드 중 한 장을 뽑습니다</span></div>`;
+  if (t.kind === 'card') return `<div class="ct-name">🃏 랜덤 카드</div><div class="ct-meta"><span class="ct-lv">${CARDS.length}종 덱 — 즉시 발동 · 보유 후 사용</span></div>`;
   if (t.kind === 'tax') return `<div class="ct-name">🧾 세금 납부</div><div class="ct-meta"><span class="ct-lv">보유 현금의 10% (최소 ${won(50)}) → 회식비 적립금</span></div>`;
   return `<div class="ct-name">${t.name}</div>`;
 }
@@ -1199,14 +1199,14 @@ function primaryBtnHTML(state, ctx, cur) {
     if (endActionAvailable(state, cur)) return `<button class="roll-btn" type="button" data-act="end_turn"><span class="em">➡️</span>턴 종료</button>`;
     return `<button class="roll-btn auto-end" type="button" disabled><span class="em">⏳</span>다음 차례로 넘어가는 중…</button>`;
   }
-  const txt = { buy: '매입 여부를 골라 주세요', toll: '통행료 정산 중…', warp: '이동할 칸을 골라 주세요', card: '복지 카드 확인', debt: '매각·납부 정산 중…' }[state.phase] || '진행 중…';
+  const txt = { buy: '매입 여부를 골라 주세요', toll: '통행료 정산 중…', warp: '이동할 칸을 골라 주세요', card: '랜덤 카드 확인', debt: '매각·납부 정산 중…' }[state.phase] || '진행 중…';
   return `<button class="roll-btn" type="button" disabled><span class="em">⏳</span>${txt}</button>`;
 }
 
 function jailBtnsHTML(state, ctx, cur) {
   if (!cur || cur.jail <= 0 || state.phase !== 'idle' || !iControl(ctx, cur) || cur.isAI || ANIM.busy) return '';
   return `<button class="jail-btn" type="button" data-act="jail_pay" ${cur.cash < JAIL_FINE ? 'disabled' : ''}>💰 보석금 ${won(JAIL_FINE)}</button>
-    <button class="jail-btn" type="button" data-act="jail_card" ${cur.releaseCards <= 0 ? 'disabled' : ''}>🎫 야근 면제권 ${cur.releaseCards}장</button>`;
+    <button class="jail-btn" type="button" data-act="jail_card" ${cur.releaseCards <= 0 ? 'disabled' : ''}>🛌 야근 면제권 ${cur.releaseCards}장</button>`;
 }
 
 function centerMHTML(state, ctx) {
@@ -1222,7 +1222,7 @@ function centerMHTML(state, ctx) {
   if (jb) h += `<div class="jail-row">${jb}</div>`;
   h += `</div>`;
   const lb = loanBtnHTML(state, ctx, cur);
-  h += `<div class="center-subrow"><button class="card-btn" type="button" data-act="hand">🎁 복지 카드 <span class="cnt">${handCount(cur)}장</span></button>${lb}${afkResumeHTML(ctx, cur)}</div>`;
+  h += `<div class="center-subrow"><button class="card-btn" type="button" data-act="hand">🃏 랜덤 카드 <span class="cnt">${handCount(cur)}장</span></button>${lb}${afkResumeHTML(ctx, cur)}</div>`;
   h += `<div class="log-m">${logsHTML(state, 2, 'line') || '<div class="log-line">아직 기록이 없어요</div>'}</div>`;
   return h;
 }
@@ -1233,7 +1233,7 @@ function centerPCHTML(state, ctx) {
   const d = state.dice;
   let h = `<div class="cp-turn"><span class="em">${cur.avatar}</span><b>${esc(cur.name)}</b>${cur.isAI ? ' (AI)' : ''}${cur.afk && !cur.isAI ? ' <span class="afk-tag">🤖 AI 대행</span>' : ''} 차례 <span class="turncnt">${badge}</span> ${afkCountHTML(state, ctx)}</div>`;
   h += `<div class="cp-dice">${diceHTML(state)}<span class="dice-sum">${ANIM.busy && ANIM.rolling ? '🎲 굴리는 중…' : (d ? `${d[0]} + ${d[1]} = <b>${d[0] + d[1]}</b>` : '주사위를 굴려 주세요')}</span></div>`;
-  h += `<div class="cp-actions">${primaryBtnHTML(state, ctx, cur)}<button class="card-btn" type="button" data-act="hand">🎁 복지 카드 <span class="cnt">${handCount(cur)}장</span></button>${loanBtnHTML(state, ctx, cur)}${afkResumeHTML(ctx, cur)}</div>`;
+  h += `<div class="cp-actions">${primaryBtnHTML(state, ctx, cur)}<button class="card-btn" type="button" data-act="hand">🃏 랜덤 카드 <span class="cnt">${handCount(cur)}장</span></button>${loanBtnHTML(state, ctx, cur)}${afkResumeHTML(ctx, cur)}</div>`;
   const jb = jailBtnsHTML(state, ctx, cur);
   if (jb) h += `<div class="cp-jail-row">${jb}</div>`;
   h += `<div class="cp-tile"><div class="ct-cap">현재 칸</div>${currentTilePCHTML(state, cur)}</div>`;
@@ -1369,7 +1369,7 @@ function renderDecision(ctx) {
   }
   const key = JSON.stringify({
     k: kind, st: state.status, ph: state.phase, t: state.turn, pend: state.pending, card: state.currentCard,
-    cash: state.players.map((p) => [p.cash, p.releaseCards, p.skipToll, p.loan, p.loanTurns, p.loanUsed]), props: state.players.map((p) => p.props),
+    cash: state.players.map((p) => [p.cash, p.releaseCards, p.skip100, p.skip50, p.skip30, p.loan, p.loanTurns, p.loanUsed]), props: state.players.map((p) => p.props),
     jail: cur ? cur.jail : 0, host: ctx.room ? ctx.room.hostId : null, mode: state.mode, reason: state.endReason,
   });
   if (key === S.lastDecisionKey) { dbg('rd same-key skip'); return; }
@@ -1442,6 +1442,13 @@ function tollModalHTML(state, cur) {
   const lv = owner.props[tile];
   const mono = ownsGroup(state, owner, t.g);
   const toll = tollOf(tile, lv, mono);
+  const skipBtns = ['skip100', 'skip50', 'skip30'].map((kind) => {
+    const n = cur[kind] || 0;
+    if (n <= 0) return '';
+    const pay = Math.round(toll * (1 - SKIP_RATE[kind]));
+    const amt = pay <= 0 ? '전액 면제' : `−${won(pay)}`;
+    return `<button class="m-btn yellow skip-btn" type="button" data-act="use_skip" data-kind="${kind}">${SKIP_CARDS[kind].icon} ${SKIP_CARDS[kind].name.replace('통행료 ', '')} <span class="cnt">${n}</span> · ${amt}</button>`;
+  }).join('');
   return `<div class="modal-overlay"><div class="modal">
     <div class="m-top"><span class="m-kicker">통행료</span><span class="m-grp"><i style="background:${GROUPS[t.g].color}"></i>${GROUPS[t.g].name}</span></div>
     <div class="m-title">💸 ${t.name}</div>
@@ -1457,7 +1464,7 @@ function tollModalHTML(state, cur) {
     ${cashLineHTML(cur, cur.cash < toll)}
     ${loanBoxHTML(cur, Math.max(0, toll - cur.cash))}
     <div class="m-actions">
-      ${cur.skipToll > 0 ? `<button class="m-btn yellow" type="button" data-act="use_skip">🎟️ 통행료 면제권 <span class="cnt">${cur.skipToll}</span></button>` : ''}
+      ${skipBtns}
       <button class="m-btn primary" type="button" data-act="pay_toll">통행료 납부 ${won(toll)}</button>
     </div>
   </div></div>`;
@@ -1489,10 +1496,15 @@ function warpModalHTML(state, cur) {
 }
 
 function cardModalHTML(state) {
-  const c = state.currentCard || { icon: '🎁', title: '복지 카드', text: '' };
+  const c = state.currentCard || { icon: '🃏', title: '랜덤 카드', text: '', timing: 'instant' };
+  const keep = c.timing === 'keep';
+  const badge = keep
+    ? '<span class="timing-badge keep">🎒 보유 후 사용</span>'
+    : '<span class="timing-badge instant">⚡ 즉시 발동</span>';
   return `<div class="modal-overlay"><div class="modal narrow">
-    <div class="m-top"><span class="m-kicker">🎁 복지 카드</span></div>
+    <div class="m-top"><span class="m-kicker">🃏 랜덤 카드</span>${badge}</div>
     <div class="m-card"><span class="m-emoji">${esc(c.icon)}</span><div><div class="m-ctitle">${esc(c.title)}</div><div class="m-ctext">${esc(c.text)}</div></div></div>
+    ${c.note ? `<div class="m-note">${esc(c.note)}</div>` : ''}
     <div class="m-actions"><button class="m-btn yellow" type="button" data-act="card_ok">확인</button></div>
   </div></div>`;
 }
@@ -1578,14 +1590,22 @@ function resultModalHTML(state, ctx) {
 }
 
 function handModalHTML(cur) {
-  const rc = cur.releaseCards || 0, sc = cur.skipToll || 0;
+  const rows = [
+    { icon: '🛌', name: '야근 면제권', kw: '야근지옥 탈출', n: cur.releaseCards || 0 },
+    { icon: SKIP_CARDS.skip100.icon, name: SKIP_CARDS.skip100.name, kw: '통행료 전액 면제', n: cur.skip100 || 0 },
+    { icon: SKIP_CARDS.skip50.icon, name: SKIP_CARDS.skip50.name, kw: '통행료 절반만 납부', n: cur.skip50 || 0 },
+    { icon: SKIP_CARDS.skip30.icon, name: SKIP_CARDS.skip30.name, kw: '통행료 70%만 납부', n: cur.skip30 || 0 },
+  ];
+  const instant = CARDS.filter((c) => (c.timing || 'instant') === 'instant');
   return `<div class="modal-overlay" data-ui="bg"><div class="modal narrow">
-    <div class="m-top"><span class="m-kicker">🎁 내 복지 카드</span><button class="m-close" type="button" data-ui="close">✕</button></div>
+    <div class="m-top"><span class="m-kicker">🃏 랜덤 카드 보유함</span><button class="m-close" type="button" data-ui="close">✕</button></div>
     <div class="m-title">${esc(cur.name)} 보유 카드</div>
+    <div class="hand-sec"><span class="timing-badge keep">🎒 보유 후 사용</span><span class="hand-note">통행료 모달에서 골라 씁니다</span></div>
     <div class="hand-cards">
-      <div class="hand-card ${rc ? '' : 'zero'}"><span class="hc-ic">🎫</span><div><b>야근 면제권</b><span class="hc-kw">야근지옥 탈출</span></div><em class="hc-cnt">${rc}장</em></div>
-      <div class="hand-card ${sc ? '' : 'zero'}"><span class="hc-ic">🎟️</span><div><b>통행료 면제권</b><span class="hc-kw">통행료 면제</span></div><em class="hc-cnt">${sc}장</em></div>
+      ${rows.map((r) => `<div class="hand-card ${r.n ? '' : 'zero'}"><span class="hc-ic">${r.icon}</span><div><b>${r.name}</b><span class="hc-kw">${r.kw}</span></div><em class="hc-cnt">${r.n}장</em></div>`).join('')}
     </div>
+    <div class="hand-sec"><span class="timing-badge instant">⚡ 즉시 발동</span><span class="hand-note">뽑는 즉시 적용 · 보관되지 않음</span></div>
+    <div class="hand-instant">${instant.map((c) => `<span class="hi-chip">${c.icon} ${c.title}</span>`).join('')}</div>
     <div class="m-actions"><button class="m-btn ghost" type="button" data-ui="close">닫기</button></div>
   </div></div>`;
 }
@@ -1625,7 +1645,7 @@ function propertyModalHTML(state, ctx, idx) {
     }[t.variant] || [];
     body += `<div class="m-title">${t.emoji} ${t.name}</div><div class="chip-row">${chips.map((c) => `<span class="mini-chip">${c}</span>`).join('')}</div>`;
   } else if (t.kind === 'card') {
-    body += `<div class="m-title">🎁 복지 카드</div><div class="chip-row"><span class="mini-chip">16종 덱</span><span class="mini-chip">현금 · 면제권 · 이동</span></div>`;
+    body += `<div class="m-title">🃏 랜덤 카드</div><div class="chip-row"><span class="mini-chip">${CARDS.length}종 덱</span><span class="mini-chip">⚡ 즉시 발동 · 🎒 보유 후 사용</span><span class="mini-chip">통행료 100 · 50 · 30%</span><span class="mini-chip">최고가 상권 강제 매각</span></div>`;
   } else if (t.kind === 'tax') {
     body += `<div class="m-title">🧾 세금 납부</div><div class="chip-row"><span class="mini-chip">현금 10%</span><span class="mini-chip">최소 ${won(50)}</span><span class="mini-chip">→ 회식비 ${won(state.dinnerPot)}</span></div>`;
   }
@@ -2053,6 +2073,7 @@ function bindEvents() {
         else goLobby();
         return;
       }
+      if (name === 'use_skip') { act({ type: 'use_skip', kind: btn.dataset.kind }); return; }
       if (name === 'warp') { act({ type: 'warp', tile: Number(btn.dataset.tile) }); return; }
       if (name === 'sell') { act({ type: 'sell', tile: Number(btn.dataset.tile) }); return; }
       if (name === 'sell_building') { act({ type: 'sell_building', tile: Number(btn.dataset.tile) }); return; }
@@ -2138,7 +2159,7 @@ function init() {
 }
 
 window.AppFacMarble = {
-  version: '1.1.0',
+  version: '1.2.0',
   state: () => { const c = activeGame(); return c ? c.state : null; },
   profile: () => S.profile,
   api: API,

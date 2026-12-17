@@ -7,6 +7,13 @@ export const SALARY = 200;        // 월급날 통과·도착
 export const JAIL_FINE = 50;      // 야근지옥 보석금
 export const JAIL_TURNS = 3;      // 야근지옥 기본 휴식 턴
 export const SELL_RATE = 0.8;     // 매각 환급률 (자산가치 기준)
+// 통행료 카드 면제율 — 남은 통행료 = 통행료 × (1 − 면제율)
+export const SKIP_RATE = { skip100: 1.0, skip50: 0.5, skip30: 0.3 };
+export const SKIP_CARDS = {
+  skip100: { icon: '🎟️', name: '통행료 100% 면제권' },
+  skip50:  { icon: '🎫', name: '통행료 50% 할인권' },
+  skip30:  { icon: '🏷️', name: '통행료 30% 할인권' },
+};
 export const LOAN_MIN = 10;       // 은행 대출 최소 금액 (만원)
 export const LOAN_MAX = 1000;     // 은행 대출 최대 금액 (만원)
 export const LOAN_DEFAULT = 200;  // 여유 있을 때 기본 제안 금액 (만원)
@@ -37,7 +44,7 @@ export const TILES = [
   { i: 1,  kind: 'prop',   name: '성수동', g: 'pink',  price: 280 },
   { i: 2,  kind: 'prop',   name: '홍대',   g: 'pink',  price: 240 },
   { i: 3,  kind: 'prop',   name: '연남동', g: 'pink',  price: 200 },
-  { i: 4,  kind: 'card',   emoji: '🎁', name: '복지 카드' },
+  { i: 4,  kind: 'card',   emoji: '🃏', name: '랜덤 카드' },
   { i: 5,  kind: 'prop',   name: '경리단', g: 'amber', price: 220 },
   { i: 6,  kind: 'prop',   name: '을지로', g: 'amber', price: 190 },
   { i: 7,  kind: 'prop',   name: '종로',   g: 'amber', price: 180 },
@@ -49,13 +56,13 @@ export const TILES = [
   { i: 12, kind: 'tax',    emoji: '🧾', name: '세금 납부' },
   { i: 13, kind: 'prop',   name: '애월',   g: 'violet', price: 270 },
   { i: 14, kind: 'prop',   name: '중문',   g: 'violet', price: 230 },
-  { i: 15, kind: 'card',   emoji: '🎁', name: '복지 카드' },
+  { i: 15, kind: 'card',   emoji: '🃏', name: '랜덤 카드' },
   { i: 16, kind: 'corner', variant: 'dinner', emoji: '🍖', name: '회식비', sub: '적립' },
   // 위쪽 17~24
   { i: 17, kind: 'prop',   name: '강남',   g: 'blue',  price: 400 },
   { i: 18, kind: 'prop',   name: '테헤란', g: 'blue',  price: 360 },
   { i: 19, kind: 'prop',   name: '판교',   g: 'blue',  price: 340 },
-  { i: 20, kind: 'card',   emoji: '🎁', name: '복지 카드' },
+  { i: 20, kind: 'card',   emoji: '🃏', name: '랜덤 카드' },
   { i: 21, kind: 'prop',   name: '해운대', g: 'teal',  price: 300 },
   { i: 22, kind: 'prop',   name: '광안리', g: 'teal',  price: 250 },
   { i: 23, kind: 'prop',   name: '서면',   g: 'teal',  price: 210 },
@@ -67,7 +74,7 @@ export const TILES = [
   { i: 28, kind: 'tax',    emoji: '🧾', name: '세금 납부' },
   { i: 29, kind: 'prop',   name: '전주',   g: 'brown', price: 160 },
   { i: 30, kind: 'prop',   name: '황리단', g: 'brown', price: 170 },
-  { i: 31, kind: 'card',   emoji: '🎁', name: '복지 카드' },
+  { i: 31, kind: 'card',   emoji: '🃏', name: '랜덤 카드' },
 ];
 
 if (TILES.length !== TILE_COUNT) throw new Error('TILES length');
@@ -98,24 +105,29 @@ export const AI_TYPES = {
   collector:  { id: 'collector',  name: '수집가', reserve: 150, buyout: 0.8, build: 0.9 },
 };
 
-// ── 복지 카드 덱 (16장) ─────────────────────────────────────
+// ── 랜덤 카드 덱 (20장) ────────────────────────────────────
+// timing: 'keep' = 뽑은 뒤 보유했다가 통행료 모달에서 사용 · 'instant' = 뽑는 즉시 발동
 export const CARDS = [
-  { id: 'c01', icon: '💰', title: '복지 포인트 적립',   text: '회사 복지 포인트가 들어왔습니다. +100만', fx: { cash: 100 } },
-  { id: 'c02', icon: '🎁', title: '성과급 지급',         text: '분기 성과급이 지급됩니다. +200만', fx: { cash: 200 } },
-  { id: 'c03', icon: '☕', title: '간식비 지원',         text: '팀 간식비가 지원됩니다. +50만', fx: { cash: 50 } },
-  { id: 'c04', icon: '🧾', title: '세금 환급',           text: '연말정산 환급금이 들어옵니다. +80만', fx: { cash: 80 } },
-  { id: 'c05', icon: '🖥️', title: '장비 교체',           text: '모니터를 새로 바꿨습니다. -60만', fx: { cash: -60 } },
-  { id: 'c06', icon: '📦', title: '소모품 구매',         text: '사무실 소모품을 샀습니다. -40만', fx: { cash: -40 } },
-  { id: 'c07', icon: '🎫', title: '야근 면제권',         text: '야근지옥에서 한 번 탈출할 수 있는 면제권을 받았습니다.', fx: { release: 1 } },
-  { id: 'c08', icon: '🎟️', title: '통행료 면제권',       text: '다음에 내는 통행료 한 번을 면제합니다.', fx: { skip: 1 } },
-  { id: 'c09', icon: '🌙', title: '야근 특근 배정',       text: '갑자기 특근이 잡혔습니다. 야근지옥으로 이동합니다.', fx: { jail: true } },
-  { id: 'c10', icon: '💵', title: '월급 조기 지급',       text: '월급날로 이동해 월급을 받습니다.', fx: { gotoStart: true } },
-  { id: 'c11', icon: '🤝', title: '복지 기금 배분',       text: '다른 참가자 모두에게서 50만씩 받습니다.', fx: { collectEach: 50 } },
-  { id: 'c12', icon: '🍻', title: '회식비 보태기',       text: '다른 참가자 모두에게 20만씩 냅니다.', fx: { payEach: 20 } },
-  { id: 'c13', icon: '🍖', title: '회식비 적립',         text: '회식비 적립금에 100만이 쌓입니다.', fx: { pot: 100 } },
-  { id: 'c14', icon: '📈', title: '매출 보너스',         text: '이번 달 매출이 좋았습니다. +120만', fx: { cash: 120 } },
-  { id: 'c15', icon: '🚕', title: '출장 교통비',         text: '출장 교통비가 나갑니다. -30만', fx: { cash: -30 } },
-  { id: 'c16', icon: '🎊', title: '창립기념 복지',       text: '창립기념 복지 포인트가 지급됩니다. +60만', fx: { cash: 60 } },
+  { id: 'c01', icon: '💰', title: '복지 포인트 적립',   text: '회사 복지 포인트가 들어왔습니다. +100만', fx: { cash: 100 }, timing: 'instant' },
+  { id: 'c02', icon: '🎁', title: '성과급 지급',         text: '분기 성과급이 지급됩니다. +200만', fx: { cash: 200 }, timing: 'instant' },
+  { id: 'c03', icon: '☕', title: '간식비 지원',         text: '팀 간식비가 지원됩니다. +50만', fx: { cash: 50 }, timing: 'instant' },
+  { id: 'c04', icon: '🧾', title: '세금 환급',           text: '연말정산 환급금이 들어옵니다. +80만', fx: { cash: 80 }, timing: 'instant' },
+  { id: 'c05', icon: '🖥️', title: '장비 교체',           text: '모니터를 새로 바꿨습니다. -60만', fx: { cash: -60 }, timing: 'instant' },
+  { id: 'c06', icon: '📦', title: '소모품 구매',         text: '사무실 소모품을 샀습니다. -40만', fx: { cash: -40 }, timing: 'instant' },
+  { id: 'c07', icon: '🛌', title: '야근 면제권',         text: '야근지옥에서 한 번 탈출할 수 있는 면제권을 받았습니다.', fx: { release: 1 }, timing: 'keep' },
+  { id: 'c08', icon: '🎟️', title: '통행료 100% 면제권',  text: '다음에 내는 통행료를 전액 면제합니다.', fx: { skip: 1, skipType: 'skip100' }, timing: 'keep' },
+  { id: 'c09', icon: '🎫', title: '통행료 50% 할인권',   text: '다음에 내는 통행료를 절반만 냅니다.', fx: { skip: 1, skipType: 'skip50' }, timing: 'keep' },
+  { id: 'c10', icon: '🏷️', title: '통행료 30% 할인권',   text: '다음에 내는 통행료를 30% 깎아 70%만 냅니다.', fx: { skip: 1, skipType: 'skip30' }, timing: 'keep' },
+  { id: 'c11', icon: '🌙', title: '야근 특근 배정',       text: '갑자기 특근이 잡혔습니다. 야근지옥으로 이동합니다.', fx: { jail: true }, timing: 'instant' },
+  { id: 'c12', icon: '💵', title: '월급 조기 지급',       text: '월급날로 이동해 월급을 받습니다.', fx: { gotoStart: true }, timing: 'instant' },
+  { id: 'c13', icon: '🤝', title: '복지 기금 배분',       text: '다른 참가자 모두에게서 50만씩 받습니다.', fx: { collectEach: 50 }, timing: 'instant' },
+  { id: 'c14', icon: '🍻', title: '회식비 보태기',       text: '다른 참가자 모두에게 20만씩 냅니다.', fx: { payEach: 20 }, timing: 'instant' },
+  { id: 'c15', icon: '🍖', title: '회식비 적립',         text: '회식비 적립금에 100만이 쌓입니다.', fx: { pot: 100 }, timing: 'instant' },
+  { id: 'c16', icon: '📈', title: '매출 보너스',         text: '이번 달 매출이 좋았습니다. +120만', fx: { cash: 120 }, timing: 'instant' },
+  { id: 'c17', icon: '🚕', title: '출장 교통비',         text: '출장 교통비가 나갑니다. -30만', fx: { cash: -30 }, timing: 'instant' },
+  { id: 'c18', icon: '🎊', title: '창립기념 복지',       text: '창립기념 복지 포인트가 지급됩니다. +60만', fx: { cash: 60 }, timing: 'instant' },
+  { id: 'c19', icon: '🏚️', title: '최고가 상권 70% 강제 매각', text: '보유한 상권 중 자산가치가 가장 높은 1곳을 은행에 자산가치의 70%로 넘깁니다.', fx: { forceSell: 0.70 }, timing: 'instant' },
+  { id: 'c20', icon: '💸', title: '최고가 상권 50% 강제 매각', text: '보유한 상권 중 자산가치가 가장 높은 1곳을 은행에 자산가치의 50%로 넘깁니다.', fx: { forceSell: 0.50 }, timing: 'instant' },
 ];
 export const CARD_BY_ID = Object.fromEntries(CARDS.map((c) => [c.id, c]));
 
@@ -243,7 +255,9 @@ export function createGame(mode, players) {
       pos: 0,
       jail: 0,
       releaseCards: 0,
-      skipToll: 0,
+      skip100: 0,          // 통행료 100% 면제권 (보유 후 사용)
+      skip50: 0,           // 통행료 50% 할인권
+      skip30: 0,           // 통행료 30% 할인권
       loan: 0,
       loanTurns: 0,
       loanUsed: false,
@@ -418,7 +432,9 @@ function declareBankrupt(state, p, creditor) {
   p.cash = 0;
   p.props = {};
   p.releaseCards = 0;
-  p.skipToll = 0;
+  p.skip100 = 0;
+  p.skip50 = 0;
+  p.skip30 = 0;
   p.jail = 0;
   p.loan = 0;
   p.loanTurns = 0;
@@ -501,34 +517,56 @@ function drawCard(state, p) {
   const id = state.deck.shift();
   state.discard.push(id);
   const card = CARD_BY_ID[id];
-  state.currentCard = { id: card.id, icon: card.icon, title: card.title, text: card.text };
+  const fx = card.fx || {};
+  state.currentCard = { id: card.id, icon: card.icon, title: card.title, text: card.text, timing: card.timing || 'instant', note: '' };
   state.phase = 'card';
   state.pending = { playerId: p.id, tile: p.pos };
-  const fx = card.fx || {};
   if (fx.cash > 0) {
     p.cash += fx.cash;
-    addLog(state, card.icon, p.name, `복지 카드 · ${card.title}`, fx.cash);
+    addLog(state, card.icon, p.name, `랜덤 카드 · ${card.title}`, fx.cash);
   } else if (fx.cash < 0) {
     const pay = Math.min(p.cash, -fx.cash);
     p.cash -= pay;
-    addLog(state, card.icon, p.name, `복지 카드 · ${card.title}`, -pay);
+    addLog(state, card.icon, p.name, `랜덤 카드 · ${card.title}`, -pay);
   }
   if (fx.release) {
     p.releaseCards += fx.release;
-    addLog(state, card.icon, p.name, `복지 카드 · ${card.title} (야근 면제권 ${p.releaseCards}장)`);
+    addLog(state, card.icon, p.name, `랜덤 카드 · ${card.title} (야근 면제권 ${p.releaseCards}장)`);
+    state.currentCard.note = `야근 면제권 ${p.releaseCards}장 보유`;
   }
   if (fx.skip) {
-    p.skipToll += fx.skip;
-    addLog(state, card.icon, p.name, `복지 카드 · ${card.title} (통행료 면제권 ${p.skipToll}장)`);
+    const kind = fx.skipType || 'skip100';
+    p[kind] = (p[kind] || 0) + fx.skip;
+    addLog(state, card.icon, p.name, `랜덤 카드 · ${card.title} (통행료 카드 ${p[kind]}장)`);
+    state.currentCard.note = `통행료 모달에서 바로 사용 · 보유 ${p[kind]}장`;
+  }
+  if (fx.forceSell) {
+    // 최고가 상권 1곳을 은행에 자산가치의 70%·50%만 받고 즉시 강제 매각
+    const owned = Object.keys(p.props).map(Number);
+    const pct = Math.round(fx.forceSell * 100);
+    if (owned.length === 0) {
+      addLog(state, card.icon, p.name, `랜덤 카드 · ${card.title} — 매각할 상권이 없어 넘어갑니다`);
+      state.currentCard.note = '매각할 상권이 없어 넘어갑니다';
+    } else {
+      let best = owned[0];
+      for (const t of owned) if (valueOf(t, p.props[t]) > valueOf(best, p.props[best])) best = t;
+      const lv = p.props[best];
+      const val = valueOf(best, lv);
+      const gain = Math.round(val * fx.forceSell);
+      delete p.props[best];
+      p.cash += gain;
+      addLog(state, card.icon, p.name, `랜덤 카드 · ${card.title} — ${TILES[best].name} 매각(자산가치의 ${pct}%)`, gain);
+      state.currentCard.note = `${TILES[best].name} ${lv === 0 ? '땅' : LEVEL_NAMES[lv]} 매각 · 자산가치 ${won(val)}의 ${pct}%`;
+    }
   }
   if (fx.jail) {
     sendToJail(state, p);
-    addLog(state, card.icon, p.name, `복지 카드 · ${card.title} → 야근지옥`);
+    addLog(state, card.icon, p.name, `랜덤 카드 · ${card.title} → 야근지옥`);
   }
   if (fx.gotoStart) {
     p.pos = 0;
     p.cash += SALARY;
-    addLog(state, '💰', p.name, `복지 카드 · ${card.title} → 월급날`, SALARY);
+    addLog(state, '💰', p.name, `랜덤 카드 · ${card.title} → 월급날`, SALARY);
   }
   if (fx.collectEach) {
     let total = 0;
@@ -537,7 +575,7 @@ function drawCard(state, p) {
       const amt = Math.min(o.cash, fx.collectEach);
       o.cash -= amt; p.cash += amt; total += amt;
     }
-    addLog(state, card.icon, p.name, `복지 카드 · ${card.title} (합계)`, total);
+    addLog(state, card.icon, p.name, `랜덤 카드 · ${card.title} (합계)`, total);
   }
   if (fx.payEach) {
     let total = 0;
@@ -547,7 +585,7 @@ function drawCard(state, p) {
       if (amt <= 0) break;
       p.cash -= amt; o.cash += amt; total += amt;
     }
-    addLog(state, card.icon, p.name, `복지 카드 · ${card.title} (합계)`, -total);
+    addLog(state, card.icon, p.name, `랜덤 카드 · ${card.title} (합계)`, -total);
   }
   if (fx.pot) {
     state.dinnerPot += fx.pot;
@@ -634,7 +672,7 @@ export function applyAction(state, actorId, action) {
       if (p.releaseCards <= 0) return fail('야근 면제권이 없습니다');
       p.releaseCards--;
       p.jail = 0;
-      addLog(state, '🎫', p.name, '야근 면제권 사용 — 야근지옥 탈출');
+      addLog(state, '🛌', p.name, '야근 면제권 사용 — 야근지옥 탈출');
       return done();
     }
 
@@ -658,11 +696,33 @@ export function applyAction(state, actorId, action) {
     }
 
     case 'use_skip': {
-      if (phase !== 'toll' || !state.pending || state.pending.playerId !== p.id) return fail('지금은 면제권을 쓸 수 없습니다');
-      if (p.skipToll <= 0) return fail('통행료 면제권이 없습니다');
-      p.skipToll--;
-      addLog(state, '🎟️', p.name, `${TILES[state.pending.tile].name} 통행료 면제권 사용`);
-      afterResolve(state);
+      // 보유한 통행료 카드(100% 면제 · 50% 할인 · 30% 할인)를 골라 사용 — 남은 통행료만 납부
+      if (phase !== 'toll' || !state.pending || state.pending.playerId !== p.id) return fail('지금은 통행료 카드를 쓸 수 없습니다');
+      const kind = String(action.kind || '');
+      if (!Object.prototype.hasOwnProperty.call(SKIP_RATE, kind)) return fail('상세한 카드 종류가 필요합니다');
+      if ((p[kind] || 0) <= 0) return fail(`${SKIP_CARDS[kind].name}이(가) 없습니다`);
+      const tile = state.pending.tile;
+      const owner = tileOwner(state, tile);
+      if (!owner || owner.id === p.id) { afterResolve(state); return done(); }
+      p[kind]--;
+      const lv = owner.props[tile];
+      const toll = tollOf(tile, lv, ownsGroup(state, owner, TILES[tile].g));
+      const pay = Math.round(toll * (1 - SKIP_RATE[kind]));
+      const label = `${TILES[tile].name} ${SKIP_CARDS[kind].name} 사용`;
+      if (pay <= 0) {
+        addLog(state, SKIP_CARDS[kind].icon, p.name, `${label} — 통행료 전액 면제`);
+        afterResolve(state);
+      } else if (p.cash >= pay) {
+        p.cash -= pay;
+        owner.cash += pay;
+        addLog(state, SKIP_CARDS[kind].icon, p.name, `${label} — 남은 통행료 지급`, -pay);
+        afterResolve(state);
+      } else {
+        // 카드는 썼지만 남은 통행료를 낼 현금이 없으면 debt 진입
+        addLog(state, SKIP_CARDS[kind].icon, p.name, `${label} — 남은 통행료 ${won(pay)} 현금 부족`);
+        state.pending = { playerId: p.id, tile, ownerId: owner.id, toll: pay };
+        enterDebt(state, p, pay, owner.id, '통행료');
+      }
       return done();
     }
     case 'pay_toll': {
@@ -902,9 +962,13 @@ export function aiChooseAction(state, player) {
     return want ? { type: 'build', tile } : { type: 'build_pass' };
   }
   if (phase === 'toll') {
-    // 강제 인수 없음 — 통행료 면제권을 쓰거나 통행료를 낸다 (부족하면 debt 으로)
-    if (player.skipToll > 0 && player.cash < state.pending.toll + 100) return { type: 'use_skip' };
-    if (player.skipToll > 0 && player.cash < state.pending.toll) return { type: 'use_skip' };
+    // 강제 인수 없음 — 보유한 통행료 카드(100·50·30%)를 고액 통행료에 맞게 쓰고, 아니면 낸다
+    const toll = state.pending.toll;
+    const has = (k) => (player[k] || 0) > 0;
+    const tight = player.cash < toll; // 현금 부족 → 가장 많이 깎아주는 카드부터
+    if (has('skip100') && (tight || toll >= 80)) return { type: 'use_skip', kind: 'skip100' };
+    if (has('skip50') && (tight || toll >= 90)) return { type: 'use_skip', kind: 'skip50' };
+    if (has('skip30') && (tight || toll >= 110)) return { type: 'use_skip', kind: 'skip30' };
     return { type: 'pay_toll' };
   }
   if (phase === 'warp') {
