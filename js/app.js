@@ -756,7 +756,8 @@ function tilesHTML(state, cur) {
     } else {
       const owner = tileOwner(state, t.i);
       const g = GROUPS[t.g];
-      let cls = 'tile prop' + here + arrived;
+      const popOn = !!(FX.pop && FX.pop.tile === t.i && Date.now() < FX.pop.until);
+      let cls = 'tile prop' + here + arrived + (popOn ? ' pop-build' : '');
       let style = `${area}; --g:${g.color}`;
       let foot;
       if (owner) {
@@ -764,7 +765,8 @@ function tilesHTML(state, cur) {
         cls += ' owned';
         style += `; --o:${owner.color}`;
         const icons = Array.from({ length: lv }).map(() => `<svg class="bi"><use href="#b${lv}"/></svg>`).join('');
-        foot = `<div class="t-foot"><div class="t-icons">${icons}</div>${tokens ? `<div class="t-tokens">${tokens}</div>` : ''}</div>`;
+        const popDeco = popOn ? `<span class="t-pop-badge" aria-hidden="true">${popOn && FX.pop.kind === 'buy' ? owner.avatar : '+1'}</span><span class="t-pop-spark" aria-hidden="true">✨</span>` : '';
+        foot = `<div class="t-foot"><div class="t-icons">${icons}</div>${tokens ? `<div class="t-tokens">${tokens}</div>` : ''}</div>${popDeco}`;
       } else {
         foot = `<div class="t-foot"><span class="t-price">${t.price}만</span>${tokens ? `<div class="t-tokens">${tokens}</div>` : ''}</div>`;
       }
@@ -864,11 +866,13 @@ const ANIM = {
   dice: null, rolling: false, settle: false, badge: null, notice: null, highlight: null,
   timers: [], noticeTimer: null, guard: null, lastRollSeq: 0, lastDoubleKey: '',
 };
+// 보드 칸 변화 연출 — 매입·건설 직후 해당 칸이 아래에서 위로 톡 솟아오르는 pop-build
+const FX = { pop: null, popTimer: null, boardMap: null };
 
 function timings() {
   return FAST
     ? { roll: 50, tick: 12, badge: 30, step: 10, highlight: 40, aiGap: 30, autoEnd: 40 }
-    : { roll: 550, tick: 65, badge: 450, step: 120, highlight: 350, aiGap: 420, autoEnd: 700 };
+    : { roll: 850, tick: 80, badge: 750, step: 220, highlight: 600, aiGap: 700, autoEnd: 600 };
 }
 function animWait(ms) {
   return new Promise((res) => { const id = setTimeout(res, ms); ANIM.timers.push(id); });
@@ -876,20 +880,29 @@ function animWait(ms) {
 function clearAnimTimers() {
   for (const id of ANIM.timers) clearTimeout(id);
   ANIM.timers = [];
+  if (ANIM.guard) { clearTimeout(ANIM.guard); ANIM.guard = null; }
+}
+// 중앙 알림(더블! 한 번 더 등)을 즉시 지운다 — 새 주사위를 굴리기 시작할 때 확실히 초기화
+function clearCenterNotice() {
   clearTimeout(ANIM.noticeTimer);
   ANIM.noticeTimer = null;
-  if (ANIM.guard) { clearTimeout(ANIM.guard); ANIM.guard = null; }
+  ANIM.notice = null;
+  const n = document.getElementById('fxNotice');
+  if (n) { n.dataset.key = ''; n.innerHTML = ''; }
 }
 function cancelAutoEnd() { clearTimeout(S.autoEnd.timer); S.autoEnd.timer = null; }
 function resetAnim() {
   ANIM.seq++;
   clearAnimTimers();
+  clearCenterNotice();
   cancelAutoEnd();
   Object.assign(ANIM, {
     busy: false, stage: '', pid: null, pos: null, turnCount: 0, dice: null, rolling: false, settle: false,
     badge: null, notice: null, highlight: null, lastRollSeq: 0, lastDoubleKey: '',
   });
   S.autoEnd.key = ''; S.autoEnd.doneKey = '';
+  FX.pop = null; FX.boardMap = null;
+  if (FX.popTimer) { clearTimeout(FX.popTimer); FX.popTimer = null; }
   const b = document.getElementById('fxBadge'); if (b) { b.dataset.key = ''; b.innerHTML = ''; }
   const n = document.getElementById('fxNotice'); if (n) { n.dataset.key = ''; n.innerHTML = ''; }
   const f = document.getElementById('fxFloats'); if (f) f.innerHTML = '';
@@ -954,6 +967,7 @@ function spawnSalaryFloat() {
 async function playRollAnimation(ctx, roll) {
   const token = ++ANIM.seq;
   clearAnimTimers();
+  clearCenterNotice(); // 직전 더블 알림 문구가 남지 않게 새 굴림 시작 시 즉시 제거
   const T = timings();
   const st = ctx.state;
   const roller = st.players.find((p) => p.id === roll.pid);
@@ -961,14 +975,16 @@ async function playRollAnimation(ctx, roll) {
   dbg('anim-start seq=' + roll.seq, 'token=' + token);
   ANIM.busy = true;
   // 안전장치 — 탭 지연 등으로 타이머가 끊겨도 연출이 영원히 잠기지 않게 최대 시간 뒤 강제 종료
+  // (여유 있는 템포에서 12칸 이동도 중간에 잘리지 않게 ~8초)
   ANIM.guard = setTimeout(() => {
     dbg('anim-guard token=' + token, 'seq=' + ANIM.seq, 'busy=' + ANIM.busy);
     if (ANIM.seq === token && ANIM.busy) {
       ANIM.busy = false; ANIM.stage = ''; ANIM.pid = null; ANIM.rolling = false; ANIM.settle = false;
       ANIM.badge = null; ANIM.highlight = null; ANIM.pos = null; ANIM.dice = null;
+      clearCenterNotice();
       renderGame();
     }
-  }, Math.max(1600, T.roll + T.badge + T.step * 16 + T.highlight + 900));
+  }, FAST ? 1600 : 8000);
   ANIM.stage = 'roll';
   ANIM.pid = roll.pid;
   ANIM.pos = roll.from;
@@ -980,7 +996,7 @@ async function playRollAnimation(ctx, roll) {
   ANIM.badge = null;
   ANIM.highlight = null;
   paintGame(ctx);
-  // 1) 주사위 2개가 구르며 눈이 바뀐다 (~0.55초)
+  // 1) 주사위 2개가 구르며 눈이 바뀐다 (~0.85초)
   const t0 = Date.now();
   while (Date.now() - t0 < T.roll) {
     ANIM.dice = [rnd6(), rnd6()];
@@ -990,7 +1006,7 @@ async function playRollAnimation(ctx, roll) {
   }
   ANIM.rolling = false; ANIM.settle = true; ANIM.dice = [roll.a, roll.b];
   paintGame(ctx);
-  // 2) 중앙 큰 숫자 배지 (~0.45초)
+  // 2) 중앙 큰 숫자 배지 (~0.75초)
   ANIM.stage = 'badge';
   const note = roll.mode === 'stay' ? '🌙 야근지옥 탈출 실패'
     : (roll.mode === 'jail' ? '🌙 3연속 더블 · 야근지옥행' : (roll.escaped ? '🎲 더블로 야근지옥 탈출!' : ''));
@@ -1002,7 +1018,9 @@ async function playRollAnimation(ctx, roll) {
   ANIM.badge = null;
   ANIM.stage = 'move';
   ANIM.settle = false;
-  // 3) 한 칸씩 톡톡 튀며 이동 (칸당 ~0.12초)
+  // 온라인: 긴 이동 연출(최대 12칸) 중 5초 잠수(AFK) 타이머가 먼저 끝나지 않게 이동 시작 시점에 활동 신호를 보낸다
+  if (ctx.online) sendActivity(true);
+  // 3) 한 칸씩 톡톡 튀며 이동 (칸당 ~0.22초)
   if (roll.mode === 'move' && roll.steps > 0) {
     let pos = roll.from;
     for (let s = 0; s < roll.steps; s++) {
@@ -1046,21 +1064,12 @@ function maybeDoubleNotice(state) {
   showCenterNotice('🔥 더블! 한 번 더', FAST ? 220 : 1100);
 }
 
-// phase 'end' 에서 건설(2·3단계)할 수 있는 내 상권이 있는지
-function endActionAvailable(state, cur) {
-  if (!cur || cur.bankrupt) return false;
-  for (const k of Object.keys(cur.props || {})) {
-    const lv = cur.props[k];
-    if (lv < 3 && cur.cash >= costOf(Number(k), lv + 1)) return true;
-  }
-  return false;
-}
-
-// 할 행동이 없으면 0.7초 뒤 자동으로 턴을 넘긴다 (중복 1회 방지 · 온라인은 현재 차례 클라이언트가 전송)
+// phase 'end' 는 행동이 끝난 뒤 잠깐 보여 주는 단계 — 수동 [턴 종료] 없이
+// 언제나 하나의 자동 타이머(0.6초)가 무조건 end_turn 을 실행한다 (더블로 한 번 더 굴릴 때는 phase 'idle' 이라 해당 없음)
 function scheduleAutoEnd(ctx) {
   const st = ctx.state;
   const cur = currentPlayer(st);
-  const eligible = st.status === 'playing' && st.phase === 'end' && cur && !cur.isAI && iControl(ctx, cur) && !endActionAvailable(st, cur);
+  const eligible = st.status === 'playing' && st.phase === 'end' && cur && !cur.isAI && !cur.afk && iControl(ctx, cur);
   const key = eligible ? `${st.turnCount}|${st.turn}|${st.rollSeq || 0}` : '';
   if (!eligible) { cancelAutoEnd(); S.autoEnd.key = ''; return; }
   if (S.autoEnd.doneKey && S.autoEnd.doneKey !== key) S.autoEnd.doneKey = '';
@@ -1075,10 +1084,10 @@ function scheduleAutoEnd(ctx) {
     const st2 = ctx2.state; const cur2 = currentPlayer(st2);
     if (st2.status !== 'playing' || st2.phase !== 'end' || !cur2 || cur2.id !== cur.id || st2.turnCount !== st.turnCount) { S.autoEnd.key = ''; return; }
     if (ANIM.busy) { S.autoEnd.timer = setTimeout(tick, 60); return; }
-    if (document.querySelector('#modalRoot .modal-overlay')) { S.autoEnd.timer = setTimeout(tick, 260); return; }
     S.autoEnd.key = '';
     S.autoEnd.doneKey = key;
     S.autoEnd.timer = null;
+    if (document.querySelector('#modalRoot .modal-overlay')) closeModal();
     act({ type: 'end_turn' });
   };
   S.autoEnd.timer = setTimeout(tick, delay);
@@ -1111,15 +1120,22 @@ function loanDefaultAmount(need) {
   if (need && need > 0) return Math.min(LOAN_MAX, Math.max(LOAN_MIN, Math.ceil(need)));
   return LOAN_DEFAULT;
 }
-function loanBoxHTML(cur, need) {
+// opts.collapsed !== false → 컴팩트한 [🏦 은행 대출] 버튼만 두고 입력 박스는 접어 둔다 (매입·건설·통행료 모달)
+// opts.hideUsed → 이미 대출을 사용한 판이면 아무것도 표시하지 않는다 (대출 전용 모달·현금 부족 모달)
+function loanBoxHTML(cur, need, opts = {}) {
   if (!cur || cur.isAI) return '';
+  const collapsed = opts.collapsed !== false;
   if (cur.loan > 0) {
     return `<div class="loan-active"><span>🏦 대출 ${won(cur.loan)}</span><span>${cur.loanTurns}턴 남음</span></div>`;
   }
-  if (cur.loanUsed) return '';
+  if (cur.loanUsed) {
+    if (opts.hideUsed) return '';
+    return `<div class="loan-done" data-loan-done><span class="ld-title">🏦 대출 완료</span><span class="ld-sub">이번 판에 이미 사용했어요</span></div>`;
+  }
   const def = loanDefaultAmount(need);
-  return `<div class="loan-box" data-loan-box>
-    <div class="lb-head"><span class="lb-title">🏦 은행 대출</span><span class="lb-sub">판당 1회 · ${LOAN_TURNS}턴 상환 · ${LOAN_MIN}~${LOAN_MAX}만</span></div>
+  const box = `<div class="loan-box" data-loan-box${collapsed ? ' hidden' : ''}>
+    <div class="lb-head"><span class="lb-title">🏦 은행 대출</span><span class="lb-sub">${LOAN_MIN}~${LOAN_MAX}만</span></div>
+    <div class="lb-rule">한 게임에 <b>단 1회</b>만 가능 · <b>${LOAN_TURNS}턴 뒤 자동 상환</b></div>
     <div class="lb-row">
       <div class="lb-input"><input class="lb-num" type="text" inputmode="numeric" maxlength="4" value="${def}" aria-label="대출 금액 (만원)" autocomplete="off"><span class="lb-unit">만</span></div>
       <button class="lb-quick" type="button" data-loan-add="50">+50만</button>
@@ -1128,12 +1144,17 @@ function loanBoxHTML(cur, need) {
     </div>
     <button class="m-btn yellow lb-go" type="button" data-loan-go>🏦 ${won(def)} 대출받기</button>
   </div>`;
+  if (!collapsed) return box;
+  return `<div class="loan-collapsible" data-loan-collapsed>
+    <button class="loan-toggle" type="button" data-loan-toggle aria-expanded="false"><span class="lt-ic">🏦</span><span class="lt-label">은행 대출</span><span class="lt-hint">한 판 1회 · ${LOAN_TURNS}턴 자동 상환</span><span class="lt-caret" aria-hidden="true">▾</span></button>
+    ${box}
+  </div>`;
 }
 function loanModalHTML(cur) {
   return `<div class="modal-overlay" data-ui="bg"><div class="modal narrow loan-modal">
     <div class="m-top"><span class="m-kicker">🏦 은행 대출</span><button class="m-close" type="button" data-ui="close">✕</button></div>
     <div class="m-title">얼마를 빌릴까요?</div>
-    ${loanBoxHTML(cur, 0)}
+    ${loanBoxHTML(cur, 0, { collapsed: false, hideUsed: true })}
     <div class="m-actions"><button class="m-btn ghost" type="button" data-ui="close">닫기</button></div>
   </div></div>`;
 }
@@ -1197,7 +1218,7 @@ function primaryBtnHTML(state, ctx, cur) {
     return `<button class="roll-btn" type="button" data-act="roll"><span class="em">🎲</span>주사위 굴리기</button>`;
   }
   if (state.phase === 'end') {
-    if (endActionAvailable(state, cur)) return `<button class="roll-btn" type="button" data-act="end_turn"><span class="em">➡️</span>턴 종료</button>`;
+    // 수동 [턴 종료] 버튼 없음 — 0.6초 뒤 자동으로 다음 차례로 넘어간다
     return `<button class="roll-btn auto-end" type="button" disabled><span class="em">⏳</span>다음 차례로 넘어가는 중…</button>`;
   }
   const txt = { buy: '매입 여부를 골라 주세요', toll: '통행료 정산 중…', warp: '이동할 칸을 골라 주세요', card: '랜덤 카드 확인', debt: '매각·납부 정산 중…' }[state.phase] || '진행 중…';
@@ -1542,7 +1563,7 @@ function debtModalHTML(state, cur) {
       <span class="mini-chip">현금 ${won(cur.cash)}</span>
       ${enough ? '' : `<span class="mini-chip due">부족 ${won(amount - cur.cash)}</span>`}
     </div>
-    ${loanBoxHTML(cur, Math.max(0, amount - cur.cash))}
+    ${loanBoxHTML(cur, Math.max(0, amount - cur.cash), { collapsed: false, hideUsed: true })}
     <div class="sell-list">${rows || '<div class="sell-empty">보유 상권 없음</div>'}</div>
     ${owned.length ? `<button class="m-btn ghost small sell-all-btn" type="button" data-act="sell_all">🏷️ 보유 상권 모두 매각 +${won(totalAll)}</button>` : ''}
     <div class="m-actions">
@@ -1629,7 +1650,7 @@ function propertyModalHTML(state, ctx, idx) {
     body += `<div class="amount-cards">${hasOwner
       ? `<div class="amt-card"><span>자산 가치</span><b>${won(valueOf(idx, lv))}</b></div><div class="amt-card"><span>통행료</span><b>${won(tollOf(idx, lv, mono))}</b></div>${lv < 3 ? `<div class="amt-card"><span>${lv + 1}단계 ${LEVEL_NAMES[lv + 1]}</span><b>${won(costOf(idx, lv + 1))}</b></div>` : ''}`
       : `<div class="amt-card"><span>땅 매입가</span><b>${won(costOf(idx, 0))}</b></div><div class="amt-card"><span>땅 통행료</span><b>${won(tollOf(idx, 0, false))}</b></div><div class="amt-card"><span>독점 통행료</span><b>${won(tollOf(idx, 0, true))}</b></div>`}</div>`;
-    if (hasOwner && mine && cur && !cur.isAI && owner.id === cur.id && !cur.bankrupt && (state.phase === 'idle' || state.phase === 'end') && state.status === 'playing') {
+    if (hasOwner && mine && cur && !cur.isAI && owner.id === cur.id && !cur.bankrupt && state.phase === 'idle' && state.status === 'playing') {
       const cost = lv < 3 ? costOf(idx, lv + 1) : 0;
       body += `<div class="m-actions">
         ${lv < 3 ? `<button class="m-btn yellow" type="button" data-property-build="${idx}" ${cur.cash >= cost ? '' : 'disabled'}>🏗️ ${lv + 1}단계 ${LEVEL_NAMES[lv + 1]} ${won(cost)}</button>` : ''}
@@ -1692,6 +1713,33 @@ function openPropertyModal(idx) {
   showModal(propertyModalHTML(ctx.state, ctx, idx));
 }
 
+// 보드 소유·건물 변화 감지 — 새로 매입(buy)되거나 건물이 올라간(build) 칸에 pop-build 연출을 붙인다.
+// 연출은 약 0.5초 — 자동 턴 넘김(0.6초) 직전에 건물이 톡 솟아오르는 걸 보고 넘어가게 한다.
+function boardMapOf(state) {
+  const m = {};
+  for (const p of state.players || []) {
+    for (const k of Object.keys(p.props || {})) m[k] = { owner: p.id, lv: p.props[k] };
+  }
+  return m;
+}
+function trackBoardPop(state) {
+  const map = boardMapOf(state);
+  if (FX.boardMap) {
+    for (const k of Object.keys(map)) {
+      const cur = map[k], prev = FX.boardMap[k];
+      const bought = !prev;
+      const built = !!prev && prev.owner === cur.owner && cur.lv > prev.lv;
+      if (bought || built) {
+        FX.pop = { tile: Number(k), kind: built ? 'build' : 'buy', until: Date.now() + 520 };
+        if (FX.popTimer) clearTimeout(FX.popTimer);
+        FX.popTimer = setTimeout(() => { FX.pop = null; FX.popTimer = null; if (S.view === 'game') renderGame(); }, 540);
+        break;
+      }
+    }
+  }
+  FX.boardMap = map;
+}
+
 // ── 메인 렌더 ────────────────────────────────────────────
 // paintGame — 현재 상태(+연출 프레임)를 그린다. 모달·후속 스케줄은 renderGame 이 담당.
 function paintGame(ctx) {
@@ -1736,6 +1784,7 @@ function renderGame() {
   if (!st.rollSeq && !st.lastRoll) ANIM.lastRollSeq = 0;
   dbg('rg busy=' + ANIM.busy, 'seq=' + (st.lastRoll && st.lastRoll.seq), 'last=' + ANIM.lastRollSeq, 'ph=' + st.phase, 'turn=' + st.turn, 'tc=' + st.turnCount);
   if (ANIM.busy) return; // 연출이 끝나면 renderGame 이 다시 불린다
+  trackBoardPop(st);
   if (st.status === 'playing' && st.lastRoll && st.lastRoll.seq !== ANIM.lastRollSeq) {
     ANIM.lastRollSeq = st.lastRoll.seq;
     playRollAnimation(ctx, st.lastRoll);
@@ -2027,6 +2076,18 @@ function bindEvents() {
     }
     const afkR = e.target.closest('[data-afk-resume]');
     if (afkR) { if (S.online.ws) sendRoom({ t: 'afk_resume' }); return; }
+    const ltog = e.target.closest('[data-loan-toggle]');
+    if (ltog) {
+      const wrap = ltog.closest('[data-loan-collapsed]');
+      const box = wrap && wrap.querySelector('[data-loan-box]');
+      if (box) {
+        const opening = box.hasAttribute('hidden');
+        if (opening) box.removeAttribute('hidden'); else box.setAttribute('hidden', '');
+        ltog.setAttribute('aria-expanded', opening ? 'true' : 'false');
+        if (opening) { const inp = box.querySelector('.lb-num'); if (inp) { try { inp.focus(); inp.select(); } catch (err) { /* ignore */ } } }
+      }
+      return;
+    }
     const lo = e.target.closest('[data-loan-open]');
     if (lo) { openLoanModal(); return; }
     const ladd = e.target.closest('[data-loan-add]');
@@ -2164,7 +2225,7 @@ window.AppFacMarble = {
   state: () => { const c = activeGame(); return c ? c.state : null; },
   profile: () => S.profile,
   api: API,
-  anim: () => ({ busy: ANIM.busy, stage: ANIM.stage, rolling: ANIM.rolling, highlight: ANIM.highlight }),
+  anim: () => ({ busy: ANIM.busy, stage: ANIM.stage, rolling: ANIM.rolling, highlight: ANIM.highlight, notice: ANIM.notice, badge: ANIM.badge, pop: FX.pop }),
   refresh: () => { renderGame(); },
 };
 

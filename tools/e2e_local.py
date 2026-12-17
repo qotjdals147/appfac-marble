@@ -323,15 +323,24 @@ def main():
         check('매입 모달: 통행료 칩 2개 (땅·독점)', page.locator('#decisionRoot .toll-chips .toll-chip').count() == 2)
         check('매입 모달: [땅 매입]/[넘기기]만 (건설 선택 없음)', page.locator('#decisionRoot [data-act="buy"]').count() == 1 and page.locator('#decisionRoot [data-act="pass"]').count() == 1 and page.locator('#decisionRoot [data-act="buy_build"]').count() == 0)
         check('매입 모달: 인수 문구 없음', '인수' not in page.locator('#decisionRoot').inner_text())
-        check('매입 모달: 금액 입력형 [🏦 은행 대출] 상자 + 만 단위 표시', page.locator('#decisionRoot .loan-box .lb-num').count() == 1 and page.locator('#decisionRoot .loan-box .lb-unit').inner_text() == '만')
+        check('매입 모달: 대출 입력칸은 접힘 · 컴팩트 [🏦 은행 대출] 토글만', page.locator('#decisionRoot [data-loan-toggle]').count() == 1 and page.locator('#decisionRoot [data-loan-toggle]').inner_text().strip().startswith('🏦') and page.locator('#decisionRoot .loan-box').is_hidden(),
+              page.locator('#decisionRoot [data-loan-toggle]').inner_text().replace('\n', ' ') if page.locator('#decisionRoot [data-loan-toggle]').count() else '')
+        box0 = page.locator('#decisionRoot .modal').bounding_box()
+        page.locator('#decisionRoot [data-loan-toggle]').click()
+        page.wait_for_timeout(120)
+        check('매입 모달: 토글 클릭 → 금액 입력 박스 펼침 + 만 단위 표시', page.locator('#decisionRoot .loan-box').is_visible() and page.locator('#decisionRoot .loan-box .lb-num').count() == 1 and page.locator('#decisionRoot .loan-box .lb-unit').inner_text() == '만')
+        check('매입 모달: 펼친 대출 창 안내 "한 게임에 단 1회만 가능 · 3턴 뒤 자동 상환"', '한 게임에 단 1회만 가능' in page.locator('#decisionRoot .lb-rule').inner_text() and '3턴 뒤 자동 상환' in page.locator('#decisionRoot .lb-rule').inner_text(), page.locator('#decisionRoot .lb-rule').inner_text())
         check('매입 모달: 여유 있을 때 대출 기본값 200만 + 빠른 칩 3개', page.locator('#decisionRoot .lb-num').input_value() == '200' and page.locator('#decisionRoot .lb-quick').count() == 3,
               page.locator('#decisionRoot .lb-num').input_value())
-        box = page.locator('#decisionRoot .modal').bounding_box()
+        box1 = page.locator('#decisionRoot .modal').bounding_box()
+        check('매입 모달: 펼친 상태도 390×844 화면 안에 들어옴', box1 and box1['x'] >= 0 and box1['y'] >= 0 and box1['x'] + box1['width'] <= 391 and box1['y'] + box1['height'] <= 845, box1)
+        check('매입 모달: 접힌 상태가 펼친 상태보다 낮음(컴팩트)', bool(box0 and box1 and box0['height'] < box1['height']), f"{(box0 or {}).get('height')} → {(box1 or {}).get('height')}")
+        box = box1
         check('매입 모달: 390×844 화면 안에 들어옴', box and box['x'] >= 0 and box['y'] >= 0 and box['x'] + box['width'] <= 391 and box['y'] + box['height'] <= 845, box)
         check('매입 모달: 가로 오버플로 없음', page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'))
         page.wait_for_timeout(150)
         page.screenshot(path=str(OUT / 'marble-modal-buy-m.png'))
-        # 넘기기 → phase end, 할 행동 없음 → 자동 턴 넘김 (0.7초 뒤)
+        # 넘기기 → phase end → 자동 턴 넘김 (0.6초 뒤)
         page.locator('#decisionRoot [data-act="pass"]').first.click()
         t_pass = time.time()
         page.wait_for_timeout(120)
@@ -341,7 +350,7 @@ def main():
         check('자동턴: 중앙에 다음 차례 안내', '다음 차례' in page.locator('#centerM').inner_text(), page.locator('#centerM .roll-btn').inner_text())
         adv = wait_until(lambda: state(page)['turn'] == 1, 3.0)
         dt = time.time() - t_pass
-        check('자동턴: 버튼 없이 ~0.7초 뒤 다음 참가자로 자동 넘김', bool(adv) and 0.55 <= dt <= 2.2, f'{dt:.2f}s')
+        check('자동턴: 버튼 없이 ~0.6초 뒤 다음 참가자로 자동 넘김', bool(adv) and 0.45 <= dt <= 2.2, f'{dt:.2f}s')
         check('연출(느린 모드) 콘솔 오류 0', len(errs2) == 0, errs2[:3])
         ctx.close()
 
@@ -371,6 +380,9 @@ def main():
         check('더블 배지 (🔥 더블! 1 + 1)', bool(badge) and '더블' in badge.inner_text() and '1 + 1' in badge.inner_text(), badge.inner_text().replace('\n', ' ') if badge else '')
         wait_sel(page, '#decisionRoot .buy-modal', 4)
         page.locator('#decisionRoot [data-act="buy"]').click()
+        pop_buy = wait_sel(page, '#tilesLayer [data-tile="2"].pop-build', 0.5)
+        check('매입 직후: 해당 칸에 pop-build 상승 연출 + 소유 뱃지', bool(pop_buy) and page.locator('#tilesLayer [data-tile="2"] .t-pop-badge').count() == 1 and page.locator('#tilesLayer [data-tile="2"] .t-pop-spark').count() == 1,
+              page.locator('#tilesLayer [data-tile="2"] .t-pop-badge').inner_text() if page.locator('#tilesLayer [data-tile="2"] .t-pop-badge').count() else '')
         st = state(page)
         check('빈 땅 첫 도착 → 땅만 매입 (0단계)', st['players'][0]['props'].get('2') == 0 and st['players'][0]['cash'] == 1000 - 120,
               f"props={st['players'][0]['props']} cash={st['players'][0]['cash']}")
@@ -382,13 +394,22 @@ def main():
         # 두 번째 굴림(2,1)=3 → 2번에서 5번 경리단 → 땅 매입(0단계) → 턴 종료 버튼(건설 가능) → 수동 종료
         force_dice(page, 2, 1)
         page.locator('#centerM [data-act="roll"]:visible:not([disabled])').first.click()
+        page.wait_for_timeout(140)
+        check('더블 알림: 새 주사위 굴림 시작 즉시 "🔥 더블! 한 번 더" 사라짐', page.locator('#fxNotice .center-notice').count() == 0 and not page.evaluate('window.AppFacMarble.anim().notice'),
+              f"dom={page.locator('#fxNotice .center-notice').count()} notice={page.evaluate('window.AppFacMarble.anim().notice')}")
         wait_sel(page, '#decisionRoot .buy-modal', 5)
+        check('더블 알림: 일반 숫자(2+1) 굴림 후에도 더블 문구 안 남음', page.locator('#fxNotice .center-notice').count() == 0 and not page.evaluate('window.AppFacMarble.anim().notice') and '더블' not in page.locator('#fxNotice').inner_text(),
+              page.locator('#fxNotice').inner_text())
+        # 땅 매입 완료 → 이제 건설 가능한 내 땅이 생기지만 수동 [턴 종료] 없이 자동으로 P2 차례로 넘어가야 한다
+        t_buy = time.time()
         page.locator('#decisionRoot [data-act="buy"]').click()
-        wait_sel(page, '#centerM [data-act="end_turn"]:visible:not([disabled])', 2.0)
-        st = state(page)
-        check('턴 종료: 건설 가능한 내 땅이 있으면 수동 턴 종료 버튼', st['phase'] == 'end' and page.locator('#centerM [data-act="end_turn"]').count() == 1, f"{st['phase']} props={st['players'][0]['props']}")
-        page.locator('#centerM [data-act="end_turn"]').click()
-        wait_until(lambda: state(page)['turn'] == 1, 2.0)
+        pop_buy5 = wait_sel(page, '#tilesLayer [data-tile="5"].pop-build', 0.5)
+        check('매입 직후: pop-build 상승 연출이 자동 턴 넘김(0.6초) 전에 보임', bool(pop_buy5) and state(page)['phase'] in ('end', 'idle'))
+        page.wait_for_timeout(60)
+        check('매입 후: 수동 [턴 종료] 버튼 없음(건설 가능한 땅이 생겨도)', page.locator('[data-act="end_turn"]').count() == 0 and page.locator('#centerM .roll-btn.auto-end').count() >= 0)
+        adv_buy = wait_until(lambda: state(page)['turn'] == 1 and state(page)['phase'] == 'idle', 3.0)
+        dt_buy = time.time() - t_buy
+        check('매입 후: 버튼 없이 ~0.6초 뒤 자동으로 다음 참가자(P2) 턴', bool(adv_buy) and 0.45 <= dt_buy <= 2.4, f'{dt_buy:.2f}s turn={state(page)["turn"]}')
 
         # P2: (1,2)=3 → 3번 연남동 → 넘기기 → 자동 턴 넘김
         force_dice(page, 1, 2)
@@ -400,7 +421,7 @@ def main():
         check('자동턴: P2(보유 땅 없음) 턴 종료 버튼 없음', page.locator('[data-act="end_turn"]').count() == 0)
         adv = wait_until(lambda: state(page)['turn'] == 0, 3.0)
         dt = time.time() - t_pass
-        check('자동턴: P1 차례로 자동 복귀 (~0.7초)', bool(adv) and 0.55 <= dt <= 2.2, f'{dt:.2f}s')
+        check('자동턴: P1 차례로 자동 복귀 (~0.6초)', bool(adv) and 0.45 <= dt <= 2.2, f'{dt:.2f}s')
 
         # P1: 위치를 0으로 맞추고 (2,3)=5 → 5번 내 땅(0단계) 재도착 → 건설 모달
         page.evaluate('''() => { const st = window.AppFacMarble.state(); st.players[0].pos = 0; window.AppFacMarble.refresh(); }''')
@@ -411,17 +432,27 @@ def main():
         check('내 땅 재도착 → 건설 모달', bool(build_modal))
         check('건설 모달: 원하는 단계 선택 버튼 3개 + 건너뛰기', page.locator('#decisionRoot [data-act="build_to"]').count() == 3 and page.locator('#decisionRoot [data-act="build_pass"]').count() == 1,
               page.locator('#decisionRoot [data-act="build_to"]').count())
-        check('건설 모달: 금액 입력형 [🏦 은행 대출] 상자 제공', page.locator('#decisionRoot .loan-box .lb-num').count() == 1)
+        check('건설 모달: 대출 입력칸 접힘 + [🏦 은행 대출] 토글', page.locator('#decisionRoot [data-loan-toggle]').count() == 1 and page.locator('#decisionRoot .loan-box').is_hidden())
+        page.locator('#decisionRoot [data-loan-toggle]').click()
+        page.wait_for_timeout(120)
+        check('건설 모달: 토글 클릭 → 금액 입력 박스 펼침 + 만 단위 · 안내', page.locator('#decisionRoot .loan-box .lb-num').count() == 1 and page.locator('#decisionRoot .loan-box .lb-unit').inner_text() == '만' and '한 게임에 단 1회만 가능' in page.locator('#decisionRoot .lb-rule').inner_text(),
+              page.locator('#decisionRoot .lb-rule').inner_text() if page.locator('#decisionRoot .lb-rule').count() else '')
         page.wait_for_timeout(150)
         page.screenshot(path=str(OUT / 'marble-modal-build-m.png'))
         cash_before = state(page)['players'][0]['cash']
+        t_b = time.time()
         page.locator('#decisionRoot [data-act="build_to"][data-level="1"]').click()
+        pop_b = wait_sel(page, '#tilesLayer [data-tile="5"].pop-build', 0.5)
+        check('건설 직후: 해당 칸에 pop-build 상승 연출 (+1 뱃지·건물 아이콘)',
+              bool(pop_b) and page.locator('#tilesLayer [data-tile="5"] .t-pop-badge').inner_text().strip() == '+1' and page.locator('#tilesLayer [data-tile="5"] .t-icons .bi').count() == 1,
+              page.locator('#tilesLayer [data-tile="5"] .t-pop-badge').inner_text() if page.locator('#tilesLayer [data-tile="5"] .t-pop-badge').count() else '')
         st = state(page)
         check('재도착 1단계 건설 (0→1)', st['players'][0]['props'].get('5') == 1 and st['players'][0]['cash'] == cash_before - 110,
               f"lv={st['players'][0]['props'].get('5')} cash={st['players'][0]['cash']}")
-        wait_sel(page, '#centerM [data-act="end_turn"]:visible:not([disabled])', 2.0)
-        page.locator('#centerM [data-act="end_turn"]').click()
-        wait_until(lambda: state(page)['turn'] == 1, 2.0)
+        check('건설 후: 수동 [턴 종료] 버튼 없음', page.locator('[data-act="end_turn"]').count() == 0)
+        adv_b = wait_until(lambda: state(page)['turn'] == 1 and state(page)['phase'] == 'idle', 3.0)
+        dt_b = time.time() - t_b
+        check('건설 후: 버튼 없이 ~0.6초 뒤 자동으로 다음 참가자(P2) 턴', bool(adv_b) and 0.45 <= dt_b <= 2.4, f'{dt_b:.2f}s')
 
         # 현금 부족(debt) 모달: 건물만 매각(1→0) → 상권 전체 매각/일괄 매각 → 납부 → 대출 버튼
         page.evaluate('''() => {
@@ -520,7 +551,10 @@ def main():
         pm.locator('#centerM [data-act="roll"]:visible:not([disabled])').first.click()
         wait_sel(pm, '#decisionRoot .buy-modal', 4)
         check('모달 대출: 현금 부족이면 [땅 매입] 비활성', pm.locator('#decisionRoot [data-act="buy"]').is_disabled())
-        check('모달 대출: 부족액(100-10=90)이 기본값', pm.locator('#decisionRoot .lb-num').input_value() == '90', pm.locator('#decisionRoot .lb-num').input_value())
+        check('모달 대출: 기본은 접힘 · [🏦 은행 대출] 토글만', pm.locator('#decisionRoot [data-loan-toggle]').count() == 1 and pm.locator('#decisionRoot .loan-box').is_hidden())
+        pm.locator('#decisionRoot [data-loan-toggle]').click()
+        pm.wait_for_timeout(100)
+        check('모달 대출: 토글 클릭 → 부족액(100-10=90)이 기본값', pm.locator('#decisionRoot .loan-box').is_visible() and pm.locator('#decisionRoot .lb-num').input_value() == '90', pm.locator('#decisionRoot .lb-num').input_value())
         pm.locator('#decisionRoot [data-loan-go]').click()
         pm.wait_for_timeout(150)
         stl = state(pm)['players'][0]
@@ -533,8 +567,43 @@ def main():
         check('모달 대출: 대출 직후 땅 매입 완료 (0단계)', stl['props'].get('3') == 0 and stl['cash'] == 0 and stl['loan'] == 90, f"props={stl['props']} cash={stl['cash']}")
         wait_sel(pm, '#playersM .pcard', 2)
         check('모달 대출: 플레이어 카드 대출 칩', ('대출 3턴 남음' in pm.locator('#playersM .pcard').first.inner_text()) or ('대출 2턴 남음' in pm.locator('#playersM .pcard').first.inner_text()), pm.locator('#playersM .pcard').first.inner_text().replace('\n', ' '))
+        # 이미 대출을 사용한 판(대출 청산 후) → 매입 모달에 [🏦 대출 완료] 비활성 표시 · 토글 없음
+        pm.evaluate("""() => { const st = window.AppFacMarble.state(); const p = st.players[0]; p.loan = 0; p.loanTurns = 0; p.loanUsed = true; st.turn = 0; st.phase = 'buy'; st.pending = { playerId: p.id, tile: 6, cost: 95 }; window.AppFacMarble.refresh(); }""")
+        loan_done = wait_sel(pm, '#decisionRoot [data-loan-done]', 2)
+        check('모달 대출: 이미 사용한 판 → [🏦 대출 완료] 비활성 표시 · 토글 없음', bool(loan_done) and '대출 완료' in loan_done.inner_text() and pm.locator('#decisionRoot [data-loan-toggle]').count() == 0 and pm.locator('#decisionRoot .loan-box').count() == 0,
+              loan_done.inner_text().replace('\n', ' ') if loan_done else '')
         check('모달 대출 콘솔 오류 0', len(errm) == 0, errm[:3])
         ctxm.close()
+
+        # 3c) 통행료 납부 → 턴 종료 버튼 없이 자동으로 다음 플레이어 (로컬 2인 · fast)
+        ctxt = browser.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, locale='ko-KR')
+        block_ads(ctxt)
+        pt = ctxt.new_page()
+        errt = []
+        pt.on('console', lambda m: errt.append(m.text) if m.type == 'error' and 'ERR_FAILED' not in m.text else None)
+        pt.on('pageerror', lambda e: errt.append('pageerror: ' + str(e)))
+        goto(pt, BASE)
+        pt.fill('#nickInput', '성민')
+        pt.click('#btnLocal'); pt.wait_for_timeout(150)
+        pt.locator('#localCountRow [data-n="2"]').click(); pt.wait_for_timeout(100)
+        pt.click('#localGo'); pt.wait_for_timeout(300)
+        pt.evaluate("""() => { const st = window.AppFacMarble.state(); st.players[1].props = { 3: 1 }; st.players[0].pos = 0; st.turn = 0; st.phase = 'idle'; st.pending = null; window.AppFacMarble.refresh(); }""")
+        pt.wait_for_timeout(120)
+        force_dice(pt, 2, 1)   # 0 → 3 연남동 (P2 1단계 상권) → 통행료 모달
+        pt.locator('#centerM [data-act="roll"]:visible:not([disabled])').first.click()
+        toll_modal = wait_sel(pt, '#decisionRoot [data-act="pay_toll"]', 4)
+        check('통행료 테스트: 통행료 모달 등장', bool(toll_modal) and state(pt)['phase'] == 'toll', state(pt)['phase'])
+        pay_before = state(pt)['players'][0]['cash']
+        t_pay = time.time()
+        pt.locator('#decisionRoot [data-act="pay_toll"]').click()
+        pt.wait_for_timeout(30)
+        check('통행료 납부 후: 수동 [턴 종료] 버튼 없음', pt.locator('[data-act="end_turn"]').count() == 0)
+        adv_t = wait_until(lambda: state(pt)['turn'] == 1 and state(pt)['phase'] == 'idle', 2.5)
+        dt_t = time.time() - t_pay
+        check('통행료 납부 후: 버튼 없이 자동으로 다음 플레이어(P2) 턴', bool(adv_t) and dt_t <= 1.8 and state(pt)['players'][0]['cash'] < pay_before,
+              f'{dt_t:.2f}s turn={state(pt)["turn"]} cash {pay_before}→{state(pt)["players"][0]["cash"]}')
+        check('통행료 자동턴 콘솔 오류 0', len(errt) == 0, errt[:3])
+        ctxt.close()
 
         # ══════════════════════════════════════════════════════
         # 4) PC 1440×900 (비-fast) — 규칙 요약 칩 · 배지/이동 연출 · 매입 모달 스크린샷

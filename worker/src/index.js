@@ -14,7 +14,8 @@ import {
 const ROOM_TTL_MS = 6 * 60 * 60 * 1000; // 마지막 활동 후 6시간이면 방 정리
 const MAX_CHAT = 80;
 const AI_STEP_MS = 800;    // AI 차례 한 행동 사이 간격
-const AI_ROLL_WAIT = 1900; // AI 주사위 연출을 기다리는 간격
+const AI_ROLL_WAIT = 5200; // AI 주사위 연출(여유 템포: 최대 12칸 ~4.9초)을 기다리는 간격
+const AUTO_END_MS = 800;   // 사람 차례 행동 완료(end) 후 서버가 대신 턴을 넘기는 대비 타이머 (클라이언트는 0.6초에 보냄)
 
 const AI_PRESETS = [
   { name: '지우', avatar: '🐶', aiType: 'aggressive' },
@@ -313,6 +314,8 @@ export class MarbleRoom {
         when = Math.min(when, Date.now() + (aiDelay || AI_STEP_MS));
       } else if (cur && g.afkDeadline) {
         when = Math.min(when, g.afkDeadline);
+        // 행동 완료(end) 뒤에는 클라이언트 자동 넘김(0.6초)이 누락돼도 서버가 곧바로 넘길 수 있게 알람을 당겨 건다
+        if (g.phase === 'end') when = Math.min(when, Date.now() + AUTO_END_MS);
       }
     }
     try { await this.ctx.storage.setAlarm(when); } catch (e) { /* ignore */ }
@@ -368,6 +371,18 @@ export class MarbleRoom {
           this.broadcast();
           await this.save(AI_STEP_MS);
           return;
+        }
+        // 1-b) 사람 차례가 행동 완료(end) 상태로 남아 있으면 서버가 자동으로 턴을 넘긴다 (클라이언트 타이머 누락 대비)
+        if (cur && !cur.isAI && !cur.afk && g.phase === 'end') {
+          const res = applyAction(g, cur.id, { type: 'end_turn' });
+          if (res.ok) {
+            if (g.status === 'finished') { await this.finishGame(); return; }
+            this.touchTurnDeadline();
+            this.broadcast();
+            const cur2 = g.players[g.turn];
+            await this.save(cur2 && (cur2.isAI || cur2.afk) ? AI_STEP_MS : 0);
+            return;
+          }
         }
         // 2) AI 플레이어 또는 AFK 대행 중인 사람 차례 → 서버가 AI 판단으로 대신 진행
         if (cur && (cur.isAI || cur.afk)) {
@@ -695,6 +710,8 @@ export class MarbleRoom {
     const wasAfk = !!(before && before.afk);
     const res = applyAction(g, player.id, msg.action);
     if (!res.ok) {
+      // 자동 턴 넘김(end_turn)은 클라이언트·서버 대비 타이머가 겹칠 수 있다 — 이미 넘어갔으면 조용히 무시
+      if (msg.action && msg.action.type === 'end_turn') return;
       this.send(ws, { t: 'toast', message: res.error || '할 수 없는 동작이에요.' });
       return;
     }
