@@ -151,7 +151,7 @@ def main():
         base_setup = """() => { const st = window.AppFacMarble.state();
             st.players.forEach((pl) => { pl.cash = 1000; pl.props = {}; pl.loan = 0; pl.loanTurns = 0; pl.loanUsed = false; pl.jail = 0; pl.pos = 0; });
             st.players[0].name = '성민'; st.players[1].name = '지우';
-            st.players[1].props = { 3: 0 };  // 지우 땅(0단계) — 소유자 이름 태그 확인용
+            st.players[1].props = { 3: 0, 17: 1 };  // 지우 땅(0단계 연남동 + 1단계 강남) — 소유자 이름 태그 확인용
             st.players[0].pos = POS0; st.players[1].pos = 20;
             st.turn = 0; st.phase = 'idle'; st.pending = null; st.lastDouble = false; st.doublesStreak = 0;
             st.status = 'playing'; st.dinnerPot = 0;
@@ -186,7 +186,7 @@ def main():
             st.players[0].pos = 20; st.players[1].pos = 12;
             st.players[1].props = { 3: 0 };
             st.turn = 1; st.phase = 'idle'; st.pending = null; st.lastDouble = false; st.doublesStreak = 0;
-            st.status = 'playing'; window.AppFacMarble.refresh(); }""")
+            st.players[1].props = { 3: 0, 17: 1 }; st.dinnerPot = 150; st.status = 'playing'; window.AppFacMarble.refresh(); }""")
         p.wait_for_timeout(250)
         p.evaluate(RECORDER)
         force_dice(p, 1, 2)   # AI(지우) 12 → 15 랜덤 카드
@@ -196,6 +196,7 @@ def main():
             cnt = p.evaluate("() => document.querySelectorAll('#fxCard .card-reveal').length")
             if cnt and seen is None:
                 seen = time.time() - t0
+                p.wait_for_timeout(420)  # 돈 흐름 배너까지 같이 보이는 순간
                 p.screenshot(path=str(OUT / 'marble-card-reveal.png'))
                 txt = p.evaluate("() => document.querySelector('#fxCard .card-reveal').innerText")
                 pe = p.evaluate("() => getComputedStyle(document.getElementById('fxCard')).pointerEvents")
