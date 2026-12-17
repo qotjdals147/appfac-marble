@@ -51,6 +51,7 @@ RECORDER = """() => {
       chip: n('#fxMoney .money-chip'),
       cash: cashTxt.trim(),
       pot: (q('#tilesLayer [data-tile="16"] .c-pot') || {}).textContent || '',
+      card: n('#fxCard .card-reveal'),
       hop: n('#tilesLayer .hopping'),
       sum: sum ? sum.textContent.trim() : '',
     };
@@ -171,6 +172,51 @@ def main():
         r2 = run_scenario(p, base_setup.replace('POS0', '30'), 2, 1, '월급')
         if r2:
             check('월급: 1000 → 1200 (+200 통과 월급)', r2['cash1'][0] == 1200, r2['cash1'])
+
+        # 3) AI가 랜덤 카드 칸에 도착 → 뽑은 사람(AI) 외 화면에 카드 공개 배너가 떴다가 3.3초 뒤 사라짐
+        p.goto(BASE_SLOW, wait_until='load')
+        p.wait_for_timeout(600)
+        p.fill('#nickInput', '성민')
+        p.click('#btnSolo')
+        p.wait_for_timeout(300)
+        p.click('#soloGo')
+        p.wait_for_timeout(500)
+        p.evaluate("""() => { const st = window.AppFacMarble.state();
+            st.players.forEach((pl) => { pl.cash = 1000; pl.props = {}; pl.jail = 0; pl.pos = 0; });
+            st.players[0].pos = 20; st.players[1].pos = 12;
+            st.players[1].props = { 3: 0 };
+            st.turn = 1; st.phase = 'idle'; st.pending = null; st.lastDouble = false; st.doublesStreak = 0;
+            st.status = 'playing'; window.AppFacMarble.refresh(); }""")
+        p.wait_for_timeout(250)
+        p.evaluate(RECORDER)
+        force_dice(p, 1, 2)   # AI(지우) 12 → 15 랜덤 카드
+        t0 = time.time()
+        seen = None
+        while time.time() - t0 < 14:
+            cnt = p.evaluate("() => document.querySelectorAll('#fxCard .card-reveal').length")
+            if cnt and seen is None:
+                seen = time.time() - t0
+                p.screenshot(path=str(OUT / 'marble-card-reveal.png'))
+                txt = p.evaluate("() => document.querySelector('#fxCard .card-reveal').innerText")
+                pe = p.evaluate("() => getComputedStyle(document.getElementById('fxCard')).pointerEvents")
+                print(f'    · 카드 배너 문구: {txt!r}')
+                check('랜덤 카드: 뽑은 사람 이름이 배너에 표시', '지우' in txt, txt.replace('\n', ' / '))
+                check('랜덤 카드: 카드 제목·효과·배지 표시', ('랜덤 카드' in txt) and ('⚡ 즉시 발동' in txt or '🎒 보유 후 사용' in txt), txt.replace('\n', ' / '))
+                check('랜덤 카드: 클릭을 막지 않는 오버레이(pointer-events: none)', pe == 'none', pe)
+            if seen and time.time() - t0 - seen > 4.2:
+                break
+            p.wait_for_timeout(60)
+        tl = p.evaluate('() => window.__tl')
+        p.evaluate('() => clearInterval(window.__rec)')
+        check('랜덤 카드: 카드 배너가 떴음', seen is not None, f'+{round(seen,2) if seen else -1}s')
+        arrived = next((r for r in tl if r['arrived'] > 0), None)
+        cards = [r for r in tl if r['card']]
+        if arrived and cards:
+            check('랜덤 카드: 말이 도착한 뒤에 배너 표시', cards[0]['t'] >= arrived['t'], f"도착 t={arrived['t']} · 배너 첫 t={cards[0]['t']}")
+            print(f'    · 카드 배너 표시 구간: {cards[0]["t"]}~{cards[-1]["t"]}ms (약 {round((cards[-1]["t"] - cards[0]["t"]) / 1000, 2)}초)')
+            check('랜덤 카드: 3~3.7초 뒤 자동으로 사라짐', (cards[-1]['t'] - cards[0]['t']) <= 3700, f"{(cards[-1]['t'] - cards[0]['t']) / 1000:.2f}s")
+        left = p.evaluate("() => document.querySelectorAll('#fxCard .card-reveal').length")
+        check('랜덤 카드: 배너가 스스로 사라짐(잔여 0)', left == 0, left)
 
         check('콘솔 오류 0', len(errs) == 0, errs[:3])
         browser.close()

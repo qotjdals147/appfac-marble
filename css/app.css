@@ -763,6 +763,40 @@ button { -webkit-tap-highlight-color: transparent; }
   #fxMoney .money-float { font-size: 11.5px; padding: 2px 7px; }
   #fxMoney .money-chip { font-size: 16px; }
 }
+
+/* 랜덤 카드 공개 배너 — 뽑은 사람 외 화면에도 어떤 카드가 나왔는지 잠깐 (클릭은 막지 않음) */
+#fxCard { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 985; pointer-events: none; width: min(92vw, 360px); }
+.card-reveal {
+  pointer-events: none;
+  background: #FFFDF7;
+  border: 1.5px solid #F0DC96;
+  border-left: 5px solid #F5B300;
+  border-radius: 14px;
+  padding: 9px 12px;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, .22);
+  animation: cardRevealIn .28s cubic-bezier(.2, .9, .3, 1.2) both;
+}
+.card-reveal.hold { border-left-color: #3182F6; }
+.card-reveal.out { animation: cardRevealOut .42s ease-in both; }
+.card-reveal .cr-head { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 850; color: #8A6A00; letter-spacing: -.03em; margin-bottom: 5px; }
+.card-reveal .cr-who { font-weight: 900; color: #191F28; }
+.card-reveal .cr-kick { opacity: .85; }
+.card-reveal .cr-badge { margin-left: auto; font-size: 10.5px; font-weight: 850; padding: 2px 7px; border-radius: 999px; background: #FFF1C2; color: #7A5B00; white-space: nowrap; }
+.card-reveal.hold .cr-badge { background: #E7F0FF; color: #1B64DA; }
+.card-reveal .cr-main { display: flex; align-items: center; gap: 9px; }
+.card-reveal .cr-ic { font-size: 24px; line-height: 1; flex: none; }
+.card-reveal .cr-txt { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.card-reveal .cr-txt b { font-size: 13px; font-weight: 900; color: #3B2D00; letter-spacing: -.03em; }
+.card-reveal .cr-txt span { font-size: 11.5px; font-weight: 650; color: #6B5200; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.card-reveal .cr-note { margin-top: 5px; font-size: 10.5px; font-weight: 800; color: #1B64DA; background: #EEF4FF; border-radius: 8px; padding: 3px 7px; }
+@keyframes cardRevealIn { 0% { opacity: 0; transform: translateY(12px) scale(.96); } 100% { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes cardRevealOut { 0% { opacity: 1; transform: translateY(0) scale(1); } 100% { opacity: 0; transform: translateY(8px) scale(.97); } }
+@media (max-width: 480px) {
+  #fxCard { bottom: 12px; width: min(94vw, 340px); }
+  .card-reveal .cr-ic { font-size: 22px; }
+  .card-reveal .cr-txt b { font-size: 12.5px; }
+  .card-reveal .cr-txt span { font-size: 11px; }
+}
 @keyframes dieRoll { 0% { transform: rotate(0deg) scale(1); } 25% { transform: rotate(-16deg) scale(1.1); } 50% { transform: rotate(14deg) scale(.94); } 75% { transform: rotate(-9deg) scale(1.06); } 100% { transform: rotate(0deg) scale(1); } }
 .die.rolling { animation: dieRoll .24s linear infinite; }
 @keyframes dieSettle { 0% { transform: scale(1.22); } 55% { transform: scale(.93); } 100% { transform: scale(1); } }

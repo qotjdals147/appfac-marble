@@ -875,7 +875,7 @@ const ANIM = {
   timers: [], noticeTimer: null, guard: null, lastRollSeq: 0, lastWarpSeq: 0, lastDoubleKey: '',
 };
 // 보드 칸 변화 연출 — 매입·건설 직후 해당 칸이 아래에서 위로 톡 솟아오르는 pop-build
-const FX = { pop: null, popTimer: null, boardMap: null, cash: null, pot: null, logLen: 0, ids: '' };
+const FX = { pop: null, popTimer: null, boardMap: null, cash: null, pot: null, logLen: 0, ids: '', cardKey: '' };
 
 function timings() {
   return FAST
@@ -909,7 +909,8 @@ function resetAnim() {
     badge: null, notice: null, highlight: null, lastRollSeq: 0, lastDoubleKey: '',
   });
   S.autoEnd.key = ''; S.autoEnd.doneKey = '';
-  FX.pop = null; FX.boardMap = null; FX.pot = null;
+  FX.pop = null; FX.boardMap = null; FX.pot = null; FX.cardKey = '';
+  hideCardReveal();
   if (FX.popTimer) { clearTimeout(FX.popTimer); FX.popTimer = null; }
   const b = document.getElementById('fxBadge'); if (b) { b.dataset.key = ''; b.innerHTML = ''; }
   const n = document.getElementById('fxNotice'); if (n) { n.dataset.key = ''; n.innerHTML = ''; }
@@ -1934,6 +1935,48 @@ function playMoneyFx(state, flows) {
   });
 }
 
+// ── 랜덤 카드 공개 배너 ──────────────────────────────────
+// 카드를 뽑은 사람 외의 화면(온라인 상대·같은 화면의 다른 사람·AI 차례를 보는 사람)에도
+// 어떤 카드가 나왔는지 잠깐 보여 준다. 클릭을 막지 않고 3.3초 뒤 스스로 사라진다.
+let cardRevealTimer = null, cardRevealOutTimer = null;
+function hideCardReveal() {
+  clearTimeout(cardRevealTimer); clearTimeout(cardRevealOutTimer);
+  cardRevealTimer = null; cardRevealOutTimer = null;
+  const l = document.getElementById('fxCard');
+  if (l) l.innerHTML = '';
+}
+function showCardReveal(card, drawer) {
+  const layer = (() => {
+    let el = document.getElementById('fxCard');
+    if (!el) { el = document.createElement('div'); el.id = 'fxCard'; el.setAttribute('aria-hidden', 'true'); document.body.appendChild(el); }
+    return el;
+  })();
+  hideCardReveal();
+  const keep = card.timing === 'keep';
+  const who = drawer ? `${esc(drawer.avatar)} ${esc(drawer.name)}` : '플레이어';
+  layer.innerHTML = `<div class="card-reveal ${keep ? 'hold' : 'instant'}">
+      <div class="cr-head"><span class="cr-who">${who}</span><span class="cr-kick">🃏 랜덤 카드</span><span class="cr-badge">${keep ? '🎒 보유 후 사용' : '⚡ 즉시 발동'}</span></div>
+      <div class="cr-main"><span class="cr-ic">${esc(card.icon || '🃏')}</span><div class="cr-txt"><b>${esc(card.title || '랜덤 카드')}</b><span>${esc(card.text || '')}</span></div></div>
+      ${card.note ? `<div class="cr-note">${esc(card.note)}</div>` : ''}
+    </div>`;
+  playSfx('card');
+  const box = layer.firstElementChild;
+  cardRevealOutTimer = setTimeout(() => { if (box) box.classList.add('out'); }, 2900);
+  cardRevealTimer = setTimeout(() => { if (layer.firstElementChild === box) layer.innerHTML = ''; }, 3320);
+}
+function trackCardReveal(state, ctx) {
+  const card = state.currentCard;
+  if (!card) { FX.cardKey = ''; return; }
+  const pend = state.pending || {};
+  const key = `${state.turnCount}|${state.turn}|${card.id}|${(state.log || []).length}`;
+  if (FX.cardKey === key) return;
+  FX.cardKey = key;
+  // 이 화면에서 카드 모달로 직접 보여 주는 경우(내 차례)에는 배너를 겹쳐 띄우지 않는다
+  if (decisionKind(state, ctx) === 'card') return;
+  const drawer = (state.players || []).find((p) => p.id === pend.playerId) || currentPlayer(state);
+  showCardReveal(card, drawer);
+}
+
 // ── 메인 렌더 ────────────────────────────────────────────
 // paintGame — 현재 상태(+연출 프레임)를 그린다. 모달·후속 스케줄은 renderGame 이 담당.
 function paintGame(ctx) {
@@ -1993,6 +2036,7 @@ function renderGame() {
   }
   trackBoardPop(st);
   trackMoneyFlow(st);
+  trackCardReveal(st, ctx);
   paintGame(ctx);
   renderDecision(ctx);
   scheduleFollowUps(ctx);
@@ -2423,7 +2467,7 @@ function init() {
 }
 
 window.AppFacMarble = {
-  version: '1.5.1',
+  version: '1.6.0',
   state: () => { const c = activeGame(); return c ? c.state : null; },
   profile: () => S.profile,
   api: API,
