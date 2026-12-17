@@ -149,6 +149,8 @@ def main():
         p.on('pageerror', lambda e: errs.append('pageerror: ' + str(e)))
         base_setup = """() => { const st = window.AppFacMarble.state();
             st.players.forEach((pl) => { pl.cash = 1000; pl.props = {}; pl.loan = 0; pl.loanTurns = 0; pl.loanUsed = false; pl.jail = 0; pl.pos = 0; });
+            st.players[0].name = '성민'; st.players[1].name = '지우';
+            st.players[1].props = { 3: 0 };  // 지우 땅(0단계) — 소유자 이름 태그 확인용
             st.players[0].pos = POS0; st.players[1].pos = 20;
             st.turn = 0; st.phase = 'idle'; st.pending = null; st.lastDouble = false; st.doublesStreak = 0;
             st.status = 'playing'; st.dinnerPot = 0;
@@ -160,6 +162,8 @@ def main():
             check('세금: 현금 1000 → 900 (10%)', r1['cash1'][0] == 900, r1['cash1'])
             check('회식비 칸: 이동 중에는 직전 적립금(0원)', r1['pots'] == ['0원'], r1['pots'])
             check('회식비 칸: 도착 후 최신 적립금(₩100만) 반영', r1['pot_after'] == '₩100만', r1['pot_after'])
+            owner_tag = p.evaluate("() => { const el = document.querySelector('#tilesLayer [data-tile=\"3\"] .t-owner'); return el ? el.textContent : ''; }")
+            check('소유 칸: 누구 땅인지 이름 표시(연남동 · 지우)', owner_tag == '지우', owner_tag)
             p.screenshot(path=str(OUT / 'marble-money-timing-fix.png'))
             print(f'    · 스크린샷 {OUT / "marble-money-timing-fix.png"}')
 

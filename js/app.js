@@ -765,18 +765,20 @@ function tilesHTML(state, cur, pick) {
       const popOn = !!(FX.pop && FX.pop.tile === t.i && Date.now() < FX.pop.until);
       let cls = 'tile prop' + here + arrived + wp + (popOn ? ' pop-build' : '');
       let style = `${area}; --g:${g.color}`;
-      let foot;
+      let foot, ownerTag = '';
       if (owner) {
         const lv = owner.props[t.i];
         cls += ' owned';
         style += `; --o:${owner.color}`;
         const icons = Array.from({ length: lv }).map(() => `<svg class="bi"><use href="#b${lv}"/></svg>`).join('');
         const popDeco = popOn ? `<span class="t-pop-badge" aria-hidden="true">${popOn && FX.pop.kind === 'buy' ? owner.avatar : '+1'}</span><span class="t-pop-spark" aria-hidden="true">✨</span>` : '';
+        // 누구 땅인지 글자로 — 땅만 사 둔 0단계에도 칸 안에서 바로 보이게
+        ownerTag = `<span class="t-owner" title="${esc(owner.name)} 땅">${esc(owner.name)}</span>`;
         foot = `<div class="t-foot"><div class="t-icons">${icons}</div>${tokens ? `<div class="t-tokens">${tokens}</div>` : ''}</div>${popDeco}`;
       } else {
         foot = `<div class="t-foot"><span class="t-price">${t.price}만</span>${tokens ? `<div class="t-tokens">${tokens}</div>` : ''}</div>`;
       }
-      parts.push(`<div class="${cls}" data-tile="${t.i}" style="${style}"><b class="t-name">${t.name}</b>${foot}</div>`);
+      parts.push(`<div class="${cls}" data-tile="${t.i}" style="${style}"><b class="t-name">${t.name}</b>${ownerTag}${foot}</div>`);
     }
   }
   return parts.join('');
@@ -2421,7 +2423,7 @@ function init() {
 }
 
 window.AppFacMarble = {
-  version: '1.5.0',
+  version: '1.5.1',
   state: () => { const c = activeGame(); return c ? c.state : null; },
   profile: () => S.profile,
   api: API,
