@@ -2,7 +2,7 @@
 // 0단계 땅 + 1~3단계 건물 · 대출 · 건물만 매각 · 일괄 매각 · 자동 상환 · lastRoll 연출 기록
 import {
   createGame, applyAction, aiChooseAction,
-  LOAN_MIN, LOAN_MAX, LOAN_TURNS, costOf, valueOf, sellValue, sellBuildingValue, tollOf, ownsTile, TILES,
+  LOAN_MIN, LOAN_MAX, LOAN_TURNS, AFK_MS, markAfk, costOf, valueOf, sellValue, sellBuildingValue, tollOf, ownsTile, TILES,
 } from '../worker/src/rules.js';
 
 let fails = 0;
@@ -283,6 +283,25 @@ function newGame2() {
   ok('대출 금액 1,000만 초과 거부', !applyAction(st2, 'p1', { type: 'loan_take', amount: 1200 }).ok);
   ok('대출 금액 문자열 숫자 허용 (85 → ₩85만)', applyAction(st2, 'p1', { type: 'loan_take', amount: '85' }).ok && st2.players[0].loan === 85 && st2.players[0].cash === 1085,
     `loan=${st2.players[0].loan} cash=${st2.players[0].cash}`);
+}
+
+// ── 8) 온라인 잠수(AFK): afk 플레이어에게 AI 판단 적용 · markAfk 로그 ──
+{
+  const st = newGame2();
+  ok('AFK 상수 5000ms', AFK_MS === 5000);
+  ok('신규 플레이어 afk=false', st.players[0].afk === false && st.afkDeadline === null);
+  ok('AI 플레이어 대상 markAfk 무시', markAfk(st, 'p1', true) === true && st.players[0].afk === true);
+  const logs = st.log.map((l) => `${l.who || ''} ${l.text}`).join(' | ');
+  ok('markAfk(true) 로그 기록', logs.includes('5초 무입력') && logs.includes('AI 대행'), logs.slice(-60));
+  ok('afk 사람 차례 aiChooseAction → roll', (() => { const a = aiChooseAction(st, st.players[0]); return a && a.type === 'roll'; })());
+  ok('afk 아닌 사람은 aiChooseAction null', aiChooseAction(st, st.players[1]) === null);
+  ok('markAfk(false) 복귀', markAfk(st, 'p1', false) === true && st.players[0].afk === false && st.log.some((l) => l.text.includes('직접 플레이 복귀')));
+  // afk 사람도 결정 단계에서 AI 가 진행 (빈 땅 buy)
+  const st2 = newGame2();
+  st2.phase = 'buy'; st2.pending = { playerId: 'p1', tile: 3, cost: costOf(3, 0) };
+  markAfk(st2, 'p1', true);
+  const a2 = aiChooseAction(st2, st2.players[0]);
+  ok('afk 사람 buy 단계 → buy/pass', a2 && (a2.type === 'buy' || a2.type === 'pass'), JSON.stringify(a2));
 }
 
 console.log(`\n단위 검증 완료 — 실패 ${fails}`);

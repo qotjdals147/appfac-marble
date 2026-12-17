@@ -8,6 +8,7 @@
 //   WS   /api/room?code=XX         → 게임 방 (입장 · 행동 · 채팅)
 import {
   applyAction, aiChooseAction, createGame, MODES, AVATARS, REACTIONS, MAX_PLAYERS, PLAYER_COLORS, roomSummary,
+  AFK_MS, markAfk, addSystemLog,
 } from './rules.js';
 
 const ROOM_TTL_MS = 6 * 60 * 60 * 1000; // 마지막 활동 후 6시간이면 방 정리
@@ -286,33 +287,97 @@ export class MarbleRoom {
     await this.armAlarm(aiDelay);
   }
 
-  // 방 정리 알람(6시간)과 AI 차례 알람 중 더 이른 시각으로 거Ũ
+  // 현재 차례 기준으로 잠수(AFK) 카운트다운 마감 시각을 갱신한다.
+  // 사람 차례(&& !afk) → 지금부터 5초 뒤 마감, AI·AFK 대행 차례 → 마감 없음.
+  touchTurnDeadline() {
+    const room = this.room;
+    const g = room && room.game;
+    if (!g) return;
+    if (room.status === 'playing' && g.status === 'playing') {
+      const cur = g.players[g.turn];
+      if (cur && !cur.isAI && !cur.afk) g.afkDeadline = Date.now() + AFK_MS;
+      else g.afkDeadline = null;
+    } else {
+      g.afkDeadline = null;
+    }
+  }
+
+  // 방 정리 알람(6시간) · AI/대행 차례 알람 · 사람 잠수 마감 알람 중 가장 이른 시각으로 건다
   async armAlarm(aiDelay = 0) {
     if (!this.room) return;
     let when = (this.room.updatedAt || Date.now()) + ROOM_TTL_MS;
     const g = this.room.game;
     if (this.room.status === 'playing' && g && g.status === 'playing') {
       const cur = g.players[g.turn];
-      if (cur && cur.isAI) when = Math.min(when, Date.now() + (aiDelay || AI_STEP_MS));
+      if (cur && (cur.isAI || cur.afk)) {
+        when = Math.min(when, Date.now() + (aiDelay || AI_STEP_MS));
+      } else if (cur && g.afkDeadline) {
+        when = Math.min(when, g.afkDeadline);
+      }
     }
     try { await this.ctx.storage.setAlarm(when); } catch (e) { /* ignore */ }
+  }
+
+  async finishGame() {
+    const room = this.room;
+    const g = room.game;
+    room.status = 'finished';
+    if (!g) { await this.save(0); this.broadcast(); await this.notifyLobby(); return; }
+    g.afkDeadline = null;
+    // 판이 끝날 때까지 AI 대행(afk) 중이던 사람은 강제 퇴장 — 다음 판 멤버에서 빠진다
+    const kicked = [];
+    for (const gp of g.players) {
+      if (gp.afk && !gp.isAI) { gp.kicked = true; kicked.push(gp.id); }
+    }
+    if (kicked.length) {
+      for (const gp of g.players) if (gp.kicked) addSystemLog(g, '⏱️', `${gp.name} — 잠수(AI 대행)로 강제 퇴장 · 다음 판 불참`);
+      room.players = room.players.filter((p) => !kicked.includes(p.id));
+      const humans = room.players.filter((p) => !p.isAI);
+      if (humans.length === 0) {
+        // 남은 사람이 아무도 없으면 방 정리
+        const code = room.code;
+        await this.removeFromLobby(code);
+        for (const ws of this.ctx.getWebSockets()) {
+          try { ws.send(JSON.stringify({ t: 'closed', message: '잠수로 모두 퇴장되어 방이 정리되었어요.' })); } catch (e) { /* ignore */ }
+          try { ws.close(1000, 'closed'); } catch (e) { /* ignore */ }
+        }
+        this.room = null;
+        await this.ctx.storage.deleteAll();
+        return;
+      }
+      if (!room.players.some((p) => p.id === room.hostId)) {
+        room.hostId = (room.players.find((p) => p.connected && !p.isAI) || humans[0]).id;
+      }
+    }
+    await this.save(0);
+    this.broadcast();
+    await this.notifyLobby();
   }
 
   async alarm() {
     if (!this.room) return;
     const now = Date.now();
     if (now - (this.room.updatedAt || 0) < ROOM_TTL_MS - 1000) {
-      // AI 차례 자동 진행
       const g = this.room.game;
       if (this.room.status === 'playing' && g && g.status === 'playing') {
         const cur = g.players[g.turn];
-        if (cur && cur.isAI) {
+        // 1) 사람 차례에서 5초 무입력 → AI 대행(afk) 전환
+        if (cur && !cur.isAI && !cur.afk && g.afkDeadline && now >= g.afkDeadline - 30) {
+          markAfk(g, cur.id, true);
+          g.afkDeadline = null;
+          this.broadcast();
+          await this.save(AI_STEP_MS);
+          return;
+        }
+        // 2) AI 플레이어 또는 AFK 대행 중인 사람 차례 → 서버가 AI 판단으로 대신 진행
+        if (cur && (cur.isAI || cur.afk)) {
           let action = aiChooseAction(g, cur);
           if (!action) {
             // 안전판 — 알 수 없는 상태면 기본 동작으로 진행해 멈추지 않게 한다
             if (g.phase === 'end') action = { type: 'end_turn' };
             else if (g.phase === 'idle') action = { type: 'roll' };
             else if (g.phase === 'buy') action = { type: 'pass' };
+            else if (g.phase === 'build') action = { type: 'build_pass' };
             else if (g.phase === 'card') action = { type: 'card_ok' };
           }
           if (action) {
@@ -321,15 +386,18 @@ export class MarbleRoom {
               if (g.phase === 'end') applyAction(g, cur.id, { type: 'end_turn' });
               else if (g.phase === 'idle') applyAction(g, cur.id, { type: 'roll' });
               else if (g.phase === 'buy') applyAction(g, cur.id, { type: 'pass' });
+              else if (g.phase === 'build') applyAction(g, cur.id, { type: 'build_pass' });
               else if (g.phase === 'card') applyAction(g, cur.id, { type: 'card_ok' });
             }
-            if (g.status === 'finished') this.room.status = 'finished';
+            if (g.status === 'finished') { await this.finishGame(); return; }
+            this.touchTurnDeadline();
             this.broadcast();
             await this.save(action.type === 'roll' ? AI_ROLL_WAIT : AI_STEP_MS);
-            if (this.room.status === 'finished') await this.notifyLobby();
             return;
           }
         }
+        await this.armAlarm();
+        return;
       }
       await this.armAlarm();
       return;
@@ -359,6 +427,7 @@ export class MarbleRoom {
       spectators: r.spectators || [],
       chat: r.chat,
       game: r.game,
+      now: Date.now(),
       createdAt: r.createdAt,
     };
   }
@@ -431,6 +500,8 @@ export class MarbleRoom {
     if (msg.t === 'action') return this.handleAction(ws, player, msg);
     if (msg.t === 'start') return this.handleStart(ws, player);
     if (msg.t === 'restart') return this.handleRestart(ws, player);
+    if (msg.t === 'afk_resume') return this.handleAfkResume(player);
+    if (msg.t === 'activity') return this.handleActivity(player);
     if (msg.t === 'add_ai') return this.handleAddAi(ws, player);
     if (msg.t === 'remove_ai') return this.handleRemoveAi(ws, player, msg);
     if (msg.t === 'leave') return this.handleLeave(ws, player);
@@ -574,6 +645,7 @@ export class MarbleRoom {
     })));
     room.status = 'playing';
     room.chat = [];
+    this.touchTurnDeadline();
     await this.save(AI_STEP_MS);
     this.broadcast();
     await this.notifyLobby();
@@ -616,18 +688,45 @@ export class MarbleRoom {
       this.send(ws, { t: 'error', code: 'bad_state', message: '지금은 게임 중이 아니에요.' });
       return;
     }
-    const res = applyAction(room.game, player.id, msg.action);
+    const g = room.game;
+    const before = g.players.find((p) => p.id === player.id);
+    const wasAfk = !!(before && before.afk);
+    const res = applyAction(g, player.id, msg.action);
     if (!res.ok) {
       this.send(ws, { t: 'toast', message: res.error || '할 수 없는 동작이에요.' });
       return;
     }
-    if (room.game.status === 'finished') room.status = 'finished';
-    const g = room.game;
+    if (wasAfk) markAfk(g, player.id, false); // 직접 조작하면 AI 대행에서 복귀
+    if (g.status === 'finished') { await this.finishGame(); return; }
+    this.touchTurnDeadline();
     const cur2 = g.players[g.turn];
-    const aiDelay = cur2 && cur2.isAI ? ((msg.action && msg.action.type === 'roll') ? AI_ROLL_WAIT : AI_STEP_MS) : 0;
+    const aiDelay = cur2 && (cur2.isAI || cur2.afk) ? ((msg.action && msg.action.type === 'roll') ? AI_ROLL_WAIT : AI_STEP_MS) : 0;
     await this.save(aiDelay);
     this.broadcast();
-    if (room.status === 'finished') await this.notifyLobby();
+  }
+
+  async handleAfkResume(player) {
+    const room = this.room;
+    const g = room && room.game;
+    const gp = g && g.players.find((p) => p.id === player.id);
+    if (!gp || !gp.afk) return;
+    markAfk(g, player.id, false);
+    if (room.status === 'playing' && g.status === 'playing') this.touchTurnDeadline();
+    await this.save(0);
+    this.broadcast();
+  }
+
+  // 현재 차례인 사람의 입력(조작) 신호 — 잠수 카운트다운을 지금부터 다시 5초로 늘린다.
+  // 연출이 끝나 결정 화면이 뜬 직후나 버튼/키 조작 시 클라이언트가 보낸다.
+  async handleActivity(player) {
+    const room = this.room;
+    const g = room && room.game;
+    if (!g || room.status !== 'playing' || g.status !== 'playing') return;
+    const cur = g.players[g.turn];
+    if (!cur || cur.id !== player.id || cur.isAI || cur.afk) return;
+    g.afkDeadline = Date.now() + AFK_MS;
+    await this.save(0);
+    this.broadcast();
   }
 
   async handleChat(player, msg) {
@@ -637,6 +736,11 @@ export class MarbleRoom {
     if (kind === 'react' && !REACTIONS.includes(text)) text = REACTIONS[0];
     if (!text) return;
     const action = room.game && room.game.players.find((p) => p.id === player.id);
+    if (action && action.afk) {
+      // 채팅·리액션도 조작으로 인정 → AI 대행 복귀
+      markAfk(room.game, player.id, false);
+      if (room.status === 'playing' && room.game.status === 'playing') this.touchTurnDeadline();
+    }
     room.chat.push({
       id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       pid: player.id,

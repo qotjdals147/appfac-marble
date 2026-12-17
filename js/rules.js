@@ -11,6 +11,7 @@ export const LOAN_MIN = 10;       // 은행 대출 최소 금액 (만원)
 export const LOAN_MAX = 1000;     // 은행 대출 최대 금액 (만원)
 export const LOAN_DEFAULT = 200;  // 여유 있을 때 기본 제안 금액 (만원)
 export const LOAN_TURNS = 3;      // 대출 상환 기한 (본인 턴 기준)
+export const AFK_MS = 5000;       // 온라인 방 — 사람 차례 5초 무입력 시 AI 대행 전환
 export const MAX_PLAYERS = 4;
 export const SPEED_TURNS = 15;
 export const THREE_COLOR_GOAL = 3;
@@ -224,6 +225,7 @@ export function createGame(mode, players) {
     dice: null,
     rollSeq: 0,
     lastRoll: null,
+    afkDeadline: null,   // 온라인: 사람 차례 잠수 카운트다운 마감 시각(ms). 로컬·AI전은 null
     lastDouble: false,
     doublesStreak: 0,
     phase: 'idle',
@@ -248,6 +250,7 @@ export function createGame(mode, players) {
       props: {},
       bankrupt: false,
       connected: true,
+      afk: false,          // 온라인: 5초 무입력으로 AI 대행 중
     })),
     deck: shuffle(CARDS.map((c) => c.id)),
     discard: [],
@@ -840,8 +843,23 @@ export function applyAction(state, actorId, action) {
 }
 
 // ── AI ─────────────────────────────────────────────────────
+// 잠수(AFK) 전환/복귀 — 온라인 사람 플레이어에게만 적용된다
+export function markAfk(state, pid, on) {
+  const p = state.players.find((x) => x.id === pid);
+  if (!p || p.isAI) return false;
+  if (!!p.afk === !!on) return false;
+  p.afk = !!on;
+  if (on) addLog(state, '⏱️', p.name, `5초 무입력 — AI 대행 전환`);
+  else addLog(state, '🙋', p.name, '직접 플레이 복귀');
+  return true;
+}
+export function addSystemLog(state, em, text) {
+  addLog(state, em, '', text);
+}
+
 export function aiChooseAction(state, player) {
-  if (!state || state.status !== 'playing' || !player || !player.isAI) return null;
+  // AI 플레이어와, 온라인에서 잠수(AFK)로 AI 대행 전환된 사람 플레이어 모두에게 AI 판단을 적용한다
+  if (!state || state.status !== 'playing' || !player || (!player.isAI && !player.afk)) return null;
   const cur = currentPlayer(state);
   if (!cur || cur.id !== player.id) return null;
   const cfg = AI_TYPES[player.aiType] || AI_TYPES.balanced;

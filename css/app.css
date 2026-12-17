@@ -881,3 +881,30 @@ button { -webkit-tap-highlight-color: transparent; }
 .lb-quick { flex: none; height: 34px; padding: 0 6px; border-radius: 9px; background: #FFFFFF; border: 1.5px solid #E7C96A; color: #6B5200; font-size: 10px; font-weight: 800; letter-spacing: -.03em; white-space: nowrap; }
 .lb-go { width: 100%; height: 38px; margin-top: 7px; border-radius: 10px; font-size: 12.5px; box-shadow: none; }
 .loan-active { margin-top: 10px; display: flex; align-items: center; justify-content: space-between; padding: 8px 11px; border-radius: 11px; background: #FFF4E5; border: 1.5px solid #FFD9A8; color: #9A5200; font-size: 11px; font-weight: 800; letter-spacing: -.02em; white-space: nowrap; }
+
+/* 온라인 잠수(AFK) 방지 UI */
+.afk-line { display: flex; justify-content: center; margin: -2px 0 6px; }
+.afk-count { display: inline-flex; align-items: center; gap: 3px; padding: 3px 9px; border-radius: 999px; background: #FFF4E5; border: 1.5px solid #FFD9A8; color: #9A5200; font-size: 10.5px; font-weight: 800; letter-spacing: -.02em; white-space: nowrap; }
+.afk-count b { font-weight: 900; font-variant-numeric: tabular-nums; }
+.afk-count.urgent { background: #FEECEC; border-color: #F7B4B4; color: #B42318; }
+.afk-tag { font-size: 9.5px; font-weight: 800; padding: 1px 6px; border-radius: 6px; background: #FFF4E5; color: #9A5200; border: 1px solid #FFD9A8; }
+.afk-resume-btn { flex: 1; height: 36px; border-radius: 11px; background: #16A34A; color: #FFFFFF; font-size: 12px; font-weight: 850; letter-spacing: -.02em; border: 0; box-shadow: 0 3px 0 #0F7A36; white-space: nowrap; }
+.afk-resume-btn:active { transform: translateY(2px); box-shadow: 0 1px 0 #0F7A36; }
+.pbadge.afk { background: #FFF4E5; color: #9A5200; border: 1px solid #FFD9A8; }
+.badge-afk { background: #FFF4E5; color: #9A5200; border: 1px solid #FFD9A8; }
+
+/* 사운드 ON/OFF 토글 (PC 헤더 우측 · 모바일 컴팩트 아이콘) */
+.tb-btn.snd-btn { padding: 0 7px; min-width: 32px; justify-content: center; }
+.tb-btn.snd-btn .snd-ic { font-size: 14px; line-height: 1; }
+.tb-btn.snd-btn.off { background: #F2F4F7; color: var(--muted); opacity: .7; }
+.tb-btn.snd-btn.off .snd-ic { filter: grayscale(1); opacity: .75; }
+@media (min-width: 980px) {
+  .tb-btn.snd-btn { min-width: 36px; padding: 0 8px; }
+  .tb-btn.snd-btn .snd-ic { font-size: 15px; }
+}
+@media (max-width: 700px) {
+  .game-top .tb-invite .tb-btn-txt { display: none; }
+  .game-top .tb-invite { padding: 0 7px; min-width: 32px; justify-content: center; }
+  .game-top { padding: 0 6px; gap: 5px; }
+  .gt-right { gap: 4px; }
+}

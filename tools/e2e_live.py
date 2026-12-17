@@ -1,8 +1,8 @@
 """앱팩마블 — 라이브(https://appfac-marble.pages.dev) E2E 검증.
 
-검증: 실서버 연결 · 로비 · AI 대전(모바일/PC) · 연출(배지·모달 지연) · 규칙 요약 ·
-온라인 방 생성/입장/초대 링크/동기화/관전 모드/채팅/자동턴/정리 · 대기실 AI 추가 + AI 자동 턴 · 콘솔 오류
-사용: python3 tools/e2e_live.py
+검증: 실서버 연결 · 로비 · AI 대전(모바일/PC) · 연출(배지·모달 지연) · 규칙 요약 · 사운드 토글 ·
+온라인 방 생성/입장/초대 링크/동기화/관전 모드/채팅/자동턴/정리 · 잠수(AFK) 카운트다운 · 대기실 AI 추가 + AI 자동 턴 · 콘솔 오류
+사용: LD_LIBRARY_PATH=/workspace/lib/usr/lib/x86_64-linux-gnu python3 tools/e2e_live.py
 """
 import json
 import re
@@ -55,10 +55,9 @@ def need(page, sel, timeout=12.0):
             st = state(page)
             print('DEBUG need failed:', sel)
             print(' state:', json.dumps({k: st.get(k) for k in ('turn', 'turnCount', 'phase', 'pending', 'dice', 'rollSeq', 'status')}, ensure_ascii=False)[:400])
-            print(' players:', [(p['id'][-4:], p['pos'], p['cash'], p['props']) for p in st.get('players', [])])
+            print(' players:', [(p['id'][-4:], p['pos'], p['cash'], p['props'], p.get('afk')) for p in st.get('players', [])])
             print(' anim:', page.evaluate('window.AppFacMarble.anim && window.AppFacMarble.anim()'))
             print(' decisionRoot:', page.locator('#decisionRoot').inner_html()[:300])
-            print(' view-game hidden?', page.locator('#view-game').get_attribute('class'))
         except Exception as e:
             print(' debug err', e)
         raise RuntimeError('need failed: ' + sel)
@@ -94,7 +93,7 @@ def wait_state(page, pred, timeout=10.0):
         st = state(page)
         if st and pred(st):
             return st
-        page.wait_for_timeout(120)
+        page.wait_for_timeout(110)
     return st
 
 
@@ -123,16 +122,22 @@ def drive_turn(page, pass_buy=False, max_iter=70):
         if ph == 'idle':
             btn = wait_sel(page, '[data-act="roll"]:visible:not([disabled])', 6)
             if not btn:
-                print('DEBUG no roll button', state(page)['phase'], page.evaluate('window.AppFacMarble.anim().busy'))
                 page.wait_for_timeout(120); continue
             seq0 = st.get('rollSeq') or 0
             btn.click()
             wait_state(page, lambda s: moved(s) or (s.get('rollSeq') or 0) != seq0, 8)
         elif ph == 'end':
-            eb = page.locator('[data-act="end_turn"]:visible:not([disabled])')
-            if eb.count():
-                manual_end = True
-                eb.first.click()
+            t_end = time.time()
+            while time.time() - t_end < 12.0:
+                st_now = state(page)
+                if moved(st_now):
+                    return st_now, manual_end
+                eb = page.locator('[data-act="end_turn"]:visible:not([disabled])')
+                if eb.count():
+                    manual_end = True
+                    eb.first.click()
+                    break
+                page.wait_for_timeout(120)
             wait_state(page, moved, 12)
             return state(page), manual_end
         elif ph == 'buy':
@@ -183,10 +188,28 @@ def drive_turn(page, pass_buy=False, max_iter=70):
     return state(page), manual_end
 
 
+def sound_checks(page, label):
+    check(f'라이브 사운드({label}): 게임 헤더 🎵/🔊 토글 버튼', page.locator('#btnBgm').is_visible() and page.locator('#btnSfx').is_visible() and page.evaluate('!!window.MB_Sound && window.MB_Sound.supported() !== undefined'))
+    b1 = page.locator('#btnBgm').bounding_box(); b2 = page.locator('#btnSfx').bounding_box()
+    lim = 391 if label == 'M' else 1441
+    fit = bool(b1 and b2 and b1['x'] >= 0 and b2['x'] + b2['width'] <= lim and abs(b1['y'] - b2['y']) <= 2)
+    check(f'라이브 사운드({label}): 토글 두 개 나란히·화면 안', fit, (b1, b2))
+    page.locator('#btnSfx').click()
+    check(f'라이브 사운드({label}): 🔊 클릭 → 효과음 OFF·저장', page.locator('#btnSfx').get_attribute('aria-pressed') == 'false' and page.evaluate("localStorage.getItem('mb_sfx')") == '0')
+    page.locator('#btnSfx').click()
+    check(f'라이브 사운드({label}): 다시 클릭 → 효과음 ON', page.evaluate('window.MB_Sound.sfxOn()') is True)
+    page.locator('#btnBgm').click()
+    check(f'라이브 사운드({label}): 🎵 클릭 → 배경음 OFF·저장', page.locator('#btnBgm').get_attribute('aria-pressed') == 'false' and page.evaluate("localStorage.getItem('mb_bgm')") == '0')
+    page.locator('#btnBgm').click()
+    check(f'라이브 사운드({label}): 다시 클릭 → 배경음 ON', page.evaluate('window.MB_Sound.bgmOn()') is True)
+    ok_sfx = page.evaluate("""() => { try { ['dice','step','buy','build','salary','card','toll','double','win','turn'].forEach((n) => window.MB_Sound.play(n)); return true; } catch (e) { return String(e); } }""")
+    check(f'라이브 사운드({label}): 모든 효과음 호출 예외 없음', ok_sfx is True, ok_sfx)
+
+
 def main():
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        # ── 1) 모바일 라이브: 로비 → AI 대전 · 연출(배지) 확인 ───────────────
+        # ── 1) 모바일 라이브: 로비 → AI 대전 · 연출(배지) · 사운드 토글 ───────────────
         ctxM, M, errM = mk(browser, {'width': 390, 'height': 844}, 2)
         M.goto(LIVE + '/', wait_until='load'); M.wait_for_timeout(900)
         check('라이브 API 주소', M.evaluate('window.AppFacMarble.api') == API, M.evaluate('window.AppFacMarble.api'))
@@ -198,10 +221,11 @@ def main():
         M.click('#btnSaveProfile'); M.wait_for_timeout(200)
         M.click('#btnSolo'); M.wait_for_timeout(300)
         M.locator('#soloAiRow [data-ai="2"]').click()
-        M.click('#soloGo'); M.wait_for_timeout(600)
+        M.click('#soloGo'); M.wait_for_timeout(500)
         check('라이브 AI 대전 진입', M.locator('#view-game:not(.hidden)').count() == 1 and state(M)['status'] == 'playing')
         check('라이브 타일 32칸', M.locator('#tilesLayer .tile').count() == 32)
         check('라이브 모바일 게임 세로 한 화면', M.evaluate('document.documentElement.scrollHeight <= 844 + 10'), M.evaluate('document.documentElement.scrollHeight'))
+        sound_checks(M, 'M')
         M.locator('#centerM [data-act="roll"]:visible:not([disabled])').first.click()
         badge = wait_sel(M, '#fxBadge .roll-badge', 4)
         check('라이브 연출: 중앙 숫자 배지 등장', bool(badge), badge.inner_text().replace('\n', ' ') if badge else '')
@@ -210,10 +234,10 @@ def main():
         M.screenshot(path=str(OUT / 'marble-live-game-m.png'))
         done = wait_until(lambda: M.locator('#decisionRoot .modal-overlay').count() == 1 or M.locator('#centerM [data-act="roll"]:visible:not([disabled])').count() == 1 or state(M)['turn'] != 0, 10)
         check('라이브 연출: 이동·도착 강조 뒤 모달/다음 차례', bool(done))
-        M.wait_for_timeout(300)
+        M.wait_for_timeout(250)
         ctxM.close()
 
-        # ── 2) PC 라이브: 로비 → AI 대전 화면 + 규칙 요약 ───────────────
+        # ── 2) PC 라이브: 로비 → AI 대전 화면 + 규칙 요약 + 사운드 토글 ───────────────
         ctxP, P, errP = mk(browser, {'width': 1440, 'height': 900}, 1)
         P.goto(LIVE + '/', wait_until='load'); P.wait_for_timeout(900)
         P.screenshot(path=str(OUT / 'marble-live-lobby-pc.png'))
@@ -222,14 +246,14 @@ def main():
         P.fill('#nickInput', '성민')
         P.click('#btnSolo'); P.wait_for_timeout(300)
         P.locator('#soloAiRow [data-ai="3"]').click()
-        P.click('#soloGo'); P.wait_for_timeout(600)
+        P.click('#soloGo'); P.wait_for_timeout(500)
         check('라이브 PC 보드 760', P.evaluate('Math.round(document.getElementById("board").getBoundingClientRect().width)') == 760)
         check('라이브 PC 오버플로 없음', P.evaluate('document.documentElement.scrollWidth <= innerWidth + 1 && document.documentElement.scrollHeight <= innerHeight + 1'))
         check('라이브 PC 규칙 요약: 수치 칩 6개 · 줄글 없음', P.locator('#infoBody .rule-chips .rule-chip').count() == 6 and P.locator('#infoBody p').count() == 0)
         check('라이브 PC 규칙 요약: 인수 문구 없음', '인수' not in P.locator('#infoBody').inner_text())
-        P.wait_for_timeout(200)
+        sound_checks(P, 'PC')
+        P.wait_for_timeout(150)
         P.screenshot(path=str(OUT / 'marble-live-rules-pc.png'))
-        P.wait_for_timeout(200)
         ctxP.close()
 
         # ── 3) 라이브 온라인: 생성 → 입장 → 관전 → 동기화 → 정리 ───────────
@@ -263,49 +287,53 @@ def main():
         C.click('#btnSetupGo')
         ok = wait_until(lambda: C.locator('#view-room:not(.hidden)').count() == 1 and C.locator('#wrCount').inner_text() == '3/4')
         check('라이브 초대 링크 자동 입장 (3/4)', bool(ok), C.locator('#wrCount').inner_text())
-        C.wait_for_timeout(300)
+        C.wait_for_timeout(250)
         C.screenshot(path=str(OUT / 'marble-live-waiting-m.png'))
 
-        A.wait_for_timeout(300)
+        A.wait_for_timeout(200)
         A.click('#wrQr'); A.wait_for_timeout(500)
         qr = A.evaluate('''() => { const c = document.getElementById('qrCanvasModal'); const d = c.getContext('2d').getImageData(0,0,c.width,c.height).data; let dark=0; for (let i=0;i<d.length;i+=4) if (d[i] < 60) dark++; return {w:c.width, dark}; }''')
         check('라이브 QR 코드 렌더', qr['dark'] > 500, qr)
         A.keyboard.press('Escape'); A.wait_for_timeout(200)
 
+        # 관전자 S — 로비에 미리 대기 (게임 시작 후 [👀 관전] 버튼으로 즉시 입장)
+        ctxS, S, errS = mk(browser, {'width': 390, 'height': 844}, 2)
+        S.goto(LIVE + '/', wait_until='load'); S.wait_for_timeout(700)
+        S.fill('#nickInput', '관전자'); S.click('#btnSaveProfile'); S.wait_for_timeout(200)
+        ok = wait_until(lambda: S.locator(f'#roomsList [data-code="{code}"]').count() == 1, 12)
+        check('라이브 로비에 관전 대기 화면', bool(ok))
+
         A.click('#wrStart')
         ok = wait_until(lambda: all(pg.locator('#view-game:not(.hidden)').count() == 1 for pg in (A, B, C)))
         check('라이브 게임 시작(3인)', bool(ok))
-        st = state(A)
-        check('라이브 게임 상태', st['status'] == 'playing' and len(st['players']) == 3)
+        g0 = state(A)
+        check('라이브 게임 상태', g0['status'] == 'playing' and len(g0['players']) == 3)
+        check('라이브 온라인: 잠수 카운트다운 표시', wait_until(lambda: B.locator('#centerM .afk-count').count() == 1, 3) is not None)
         pids = {'A': A.evaluate('window.AppFacMarble.profile().pid'), 'B': B.evaluate('window.AppFacMarble.profile().pid'), 'C': C.evaluate('window.AppFacMarble.profile().pid')}
         pgs = {'A': A, 'B': B, 'C': C}
 
-        # A 굴리기 → 모두 동기화 + 상대 화면(C)에서도 배지 연출 + A 모달 지연
+        # A 굴리기 → 동기화 + 상대 화면(C) 배지 연출 + A 모달 지연
         A.locator('[data-act="roll"]:visible:not([disabled])').first.click()
         ok = wait_until(lambda: state(B)['dice'] is not None and json.dumps(state(A)['dice']) == json.dumps(state(B)['dice']) and json.dumps(state(A)['dice']) == json.dumps(state(C)['dice']))
         check('라이브 주사위 동기화(3화면)', bool(ok), state(A)['dice'])
         badge_c = wait_until(lambda: C.locator('#fxBadge .roll-badge').count() == 1, 6)
         check('라이브 연출: 상대 화면에도 중앙 숫자 배지', bool(badge_c))
         check('라이브 연출: 배지 시점엔 결정 모달 아직 없음', A.locator('#decisionRoot .modal-overlay').count() == 0)
-        done_a = wait_until(lambda: A.locator('#decisionRoot .modal-overlay').count() == 1 or A.locator('[data-act="end_turn"]:not([disabled])').count() == 1 or state(A)['turn'] != 0, 10)
+        done_a = wait_until(lambda: A.locator('#decisionRoot .modal-overlay').count() == 1 or A.locator('[data-act="end_turn"]:not([disabled])').count() == 1 or state(A)['turn'] != 0, 12)
         check('라이브 연출: 도착 강조 후 모달/자동 턴 진행', bool(done_a))
-        A.wait_for_timeout(300)
+        A.wait_for_timeout(150)
         A.screenshot(path=str(OUT / 'marble-live-online-pc.png'))
-        C.wait_for_timeout(200)
+        C.wait_for_timeout(100)
         C.screenshot(path=str(OUT / 'marble-live-online-m.png'))
 
-        # ── 관전 모드: 진행 중 방에 링크로 입장 ──
-        ctxS, S, errS = mk(browser, {'width': 390, 'height': 844}, 2)
-        S.goto(f'{LIVE}/?r={code}', wait_until='load')
-        ok = wait_until(lambda: S.locator('#view-setup:not(.hidden)').count() == 1)
-        check('라이브 관전: 진행 중 방 링크 → 프로필 화면', bool(ok))
-        check('라이브 관전: 진행 중 안내', '진행 중' in S.locator('#setupSub').inner_text(), S.locator('#setupSub').inner_text())
-        S.fill('#nickInput2', '관전자')
-        S.click('#btnSetupGo')
-        ok = wait_until(lambda: S.locator('#view-game:not(.hidden)').count() == 1 and S.locator('#specBar:not(.hidden)').count() == 1, 10)
+        # ── 관전 모드: 진행 중 방을 로비 [👀 관전] 버튼으로 입장 ──
+        ok = wait_until(lambda: S.locator(f'#roomsList [data-code="{code}"] .enter').count() == 1 and '관전' in S.locator(f'#roomsList [data-code="{code}"] .enter').inner_text(), 5)
+        check('라이브 로비: 진행 중 방 [👀 관전] 버튼', bool(ok))
+        S.click(f'#roomsList [data-code="{code}"] .enter')
+        ok = wait_until(lambda: S.locator('#view-game:not(.hidden)').count() == 1 and S.locator('#specBar:not(.hidden)').count() == 1, 8)
         check('라이브 관전: 게임 화면 + 👀 관전 배지', bool(ok) and '관전 중' in S.locator('#specBar').inner_text() and '다음 판부터 참여' in S.locator('#specBar').inner_text(),
               S.locator('#specBar').inner_text() if S.locator('#specBar').count() else '')
-        ok = wait_until(lambda: json.dumps(state(S), sort_keys=True) == json.dumps(state(A), sort_keys=True), 6)
+        ok = wait_until(lambda: json.dumps(state(S), sort_keys=True) == json.dumps(state(A), sort_keys=True), 5)
         check('라이브 관전: 실시간 상태 동기화', bool(ok))
         check('라이브 관전: 행동 권한 없음', S.locator('#centerM [data-act="roll"]:visible:not([disabled])').count() == 0)
         S.screenshot(path=str(OUT / 'marble-live-spectator-m.png'))
@@ -314,16 +342,21 @@ def main():
         ok = wait_until(lambda: '라이브 관전 채팅' in A.locator('#chatMsgs').inner_text())
         check('라이브 관전: 채팅 참여 동기화', bool(ok))
 
-        # 채팅 동기화 (C→A)
-        C.fill('#chatInputM', '라이브 채팅 테스트')
-        C.click('#chatSendM')
+        # A 의 첫 턴을 마저 끝내고(모달 처리 → 자동/수동 종료) 이어서 진행
+        drive_turn(A, pass_buy=True)
+        # 채팅/리액션 — 결과 모달이 뜨기 전 현재 차례 화면에서
+        st_now = state(A)
+        cur_pg = pgs.get(next((k for k, v in pids.items() if v == st_now['players'][st_now['turn']]['id']), 'B'), B)
+        sender = C if cur_pg is not C else B
+        sender.fill('#chatInputM', '라이브 채팅 테스트')
+        sender.click('#chatSendM')
         ok = wait_until(lambda: '라이브 채팅 테스트' in A.locator('#chatMsgs').inner_text())
         check('라이브 채팅 동기화', bool(ok))
-        C.locator('#dockM [data-react="🎉"]').click()
+        sender.locator('#dockM [data-react="🎉"]').click()
         ok = wait_until(lambda: '🎉' in A.locator('#chatMsgs').inner_text())
         check('라이브 리액션 동기화', bool(ok))
 
-        # 몇 턴 진행하며 상태 일치 확인 (연출·자동턴 포함 흐름)
+        # 3턴 진행하며 상태 일치 확인 (연출·자동턴 포함 흐름)
         for _ in range(3):
             st = state(A)
             if st['status'] != 'playing':
@@ -336,11 +369,12 @@ def main():
             drive_turn(pg)
         sync = all(wait_until(lambda p=p: json.dumps(state(p), sort_keys=True) == json.dumps(state(A), sort_keys=True), timeout=4) for p in (A, B, C, S))
         check('라이브 턴 진행 후 4화면 상태 일치', bool(sync), f"turnCount={state(A)['turnCount']} phase={state(A)['phase']}")
+        check('라이브 온라인: 아무도 잠수(AFK) 전환 안 됨', not any(p.get('afk') for p in state(A)['players']), [(p.get('name'), p.get('afk')) for p in state(A)['players']])
 
         # 정리: 관전자·플레이어 모두 나가기 → 방 삭제
         for name, pg in (('S', S), ('C', C), ('B', B), ('A', A)):
             if pg.locator('#btnLeave:visible').count():
-                pg.locator('#btnLeave:visible').first.click(); pg.wait_for_timeout(300)
+                pg.locator('#btnLeave:visible').first.click(); pg.wait_for_timeout(250)
                 if pg.locator('#leaveConfirmBtn').count():
                     pg.locator('#leaveConfirmBtn').click()
                 wait_until(lambda p=pg: p.locator('#view-lobby:not(.hidden)').count() == 1, timeout=8)
@@ -355,7 +389,6 @@ def main():
         A.click('#btnCreateRoom')
         ok = wait_until(lambda: A.locator('#view-room:not(.hidden)').count() == 1)
         check('라이브 AI 방 생성', bool(ok))
-        code_ai = A.locator('#wrCode').inner_text().strip()
         A.click('#wrAddAi')
         ok = wait_until(lambda: A.locator('#wrCount').inner_text() == '2/4' and A.locator('#wrPlayers .wr-ai').count() == 1, 6)
         check('라이브 + AI 추가 → 2/4', bool(ok))
@@ -371,7 +404,7 @@ def main():
         ai_log = json.dumps(st3['log'], ensure_ascii=False) if st3 else ''
         check('라이브: AI가 주사위 굴려 이동/행동', '지우' in ai_log, ai_log[:120])
         if A.locator('#btnLeave:visible').count():
-            A.locator('#btnLeave:visible').first.click(); A.wait_for_timeout(300)
+            A.locator('#btnLeave:visible').first.click(); A.wait_for_timeout(250)
             if A.locator('#leaveConfirmBtn').count():
                 A.locator('#leaveConfirmBtn').click()
             wait_until(lambda: A.locator('#view-lobby:not(.hidden)').count() == 1, timeout=8)

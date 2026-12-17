@@ -1,7 +1,7 @@
 // 앱팩마블 — 프론트엔드 앱 (로비 · 대기실 · 게임 보드 · 온라인 실시간)
 import {
   TILES, GROUPS, GROUP_ORDER, GROUP_TILES, MODES, AVATARS, PLAYER_COLORS, REACTIONS,
-  LEVEL_NAMES, START_CASH, SALARY, JAIL_FINE, JAIL_TURNS, SPEED_TURNS, THREE_COLOR_GOAL, MAX_PLAYERS, TILE_COUNT,
+  LEVEL_NAMES, TOLL_RATE, START_CASH, SALARY, JAIL_FINE, JAIL_TURNS, SPEED_TURNS, THREE_COLOR_GOAL, MAX_PLAYERS, TILE_COUNT,
   LOAN_MIN, LOAN_MAX, LOAN_DEFAULT, LOAN_TURNS,
   costOf, valueOf, tollOf, sellValue, sellBuildingValue, won,
   findPlayer, tileOwner, ownsGroup, groupOwner, groupOwnedCount, monopolyCount, totalAssets, propCount, rankedPlayers, currentPlayer,
@@ -72,6 +72,7 @@ const S = {
   lastQrUrl: '',
   pendingPassword: null,
   autoEnd: { key: '', doneKey: '', timer: null },
+  serverSkew: 0,
 };
 
 function loadProfile() {
@@ -318,6 +319,8 @@ function connectRoom(code, opts = {}) {
     let m; try { m = JSON.parse(e.data); } catch (err) { return; }
     if (m.t === 'room') {
       o.room = m.room; o.gotRoom = true; o.attempts = 0;
+      if (m.room && m.room.now) S.serverSkew = Date.now() - m.room.now;
+      dbg('msg room', m.room && m.room.status, m.room && m.room.game && m.room.game.phase, 'seq=' + (m.room && m.room.game && m.room.game.rollSeq));
       renderOnline();
     } else if (m.t === 'joined') {
       o.joined = true;
@@ -375,9 +378,27 @@ function leaveRoomToLobby(silent) {
   goLobby();
 }
 
+const DBG = location.search.includes('dbg=1');
+function playSfx(name) { try { if (window.MB_Sound) window.MB_Sound.play(name); } catch (e) { /* ignore */ } }
+function dbg(...a) {
+  if (!DBG) return;
+  window.__dbg = window.__dbg || [];
+  window.__dbg.push(Math.round(performance.now()) + ' ' + a.join(' '));
+  if (window.__dbg.length > 400) window.__dbg.shift();
+}
+
 function renderOnline() {
   const room = S.online.room; if (!room) return;
   if (room.status === 'waiting') {
+    const meP = S.profile && S.profile.pid;
+    const inRoom = meP && room.players.some((x) => x.id === meP);
+    const inSpec = meP && (room.spectators || []).some((x) => x.id === meP);
+    if (S.view === 'game' && meP && !inRoom && !inSpec) {
+      // 잠수(AI 대행)로 강제 퇴장된 사람은 다음 판 대기실에 남지 못하고 로비로 나간다
+      toast('잠수(AI 대행)로 강제 퇴장되어 로비로 이동했어요.');
+      leaveRoomToLobby(true);
+      return;
+    }
     // 게임이 끝난 뒤 "다시 하기" 로 대기실에 돌아온 경우 결과 모달을 치운다
     if (S.view !== 'room') { $('#decisionRoot').innerHTML = ''; S.lastDecisionKey = ''; closeModal(); resetAnim(); }
     showView('room');
@@ -919,6 +940,7 @@ function spawnSalaryFloat() {
   if (!fx || !brd || !tl) return;
   const b = brd.getBoundingClientRect(), t = tl.getBoundingClientRect();
   if (!b.width) return;
+  playSfx('salary');
   const el = document.createElement('div');
   el.className = 'salary-pop';
   el.textContent = `+${won(SALARY)}`;
@@ -935,9 +957,11 @@ async function playRollAnimation(ctx, roll) {
   const st = ctx.state;
   const roller = st.players.find((p) => p.id === roll.pid);
   if (!roller) { paintGame(ctx); return; }
+  dbg('anim-start seq=' + roll.seq, 'token=' + token);
   ANIM.busy = true;
   // 안전장치 — 탭 지연 등으로 타이머가 끊겨도 연출이 영원히 잠기지 않게 최대 시간 뒤 강제 종료
   ANIM.guard = setTimeout(() => {
+    dbg('anim-guard token=' + token, 'seq=' + ANIM.seq, 'busy=' + ANIM.busy);
     if (ANIM.seq === token && ANIM.busy) {
       ANIM.busy = false; ANIM.stage = ''; ANIM.pid = null; ANIM.rolling = false; ANIM.settle = false;
       ANIM.badge = null; ANIM.highlight = null; ANIM.pos = null; ANIM.dice = null;
@@ -947,6 +971,7 @@ async function playRollAnimation(ctx, roll) {
   ANIM.stage = 'roll';
   ANIM.pid = roll.pid;
   ANIM.pos = roll.from;
+  playSfx('dice');
   ANIM.turnCount = roll.turnCount || st.turnCount;
   ANIM.rolling = true;
   ANIM.settle = false;
@@ -969,6 +994,7 @@ async function playRollAnimation(ctx, roll) {
   const note = roll.mode === 'stay' ? '🌙 야근지옥 탈출 실패'
     : (roll.mode === 'jail' ? '🌙 3연속 더블 · 야근지옥행' : (roll.escaped ? '🎲 더블로 야근지옥 탈출!' : ''));
   ANIM.badge = { a: roll.a, b: roll.b, sum: roll.a + roll.b, double: !!roll.double, note };
+  if (roll.double) playSfx('double');
   paintGame(ctx);
   await animWait(T.badge);
   if (ANIM.seq !== token) return;
@@ -981,6 +1007,7 @@ async function playRollAnimation(ctx, roll) {
     for (let s = 0; s < roll.steps; s++) {
       pos = (pos + 1) % TILE_COUNT;
       ANIM.pos = pos;
+      playSfx('step');
       if (pos === 0) spawnSalaryFloat();
       paintGame(ctx);
       await animWait(T.step);
@@ -1003,6 +1030,8 @@ async function playRollAnimation(ctx, roll) {
   if (ANIM.seq !== token) return;
   ANIM.highlight = null;
   ANIM.busy = false; ANIM.stage = ''; ANIM.pid = null;
+  dbg('anim-end token=' + token);
+  if (ctx.online) sendActivity(true); // 연출이 끝나 결정 화면이 뜬 시점부터 잠수 5초를 다시 센다
   renderGame();
 }
 
@@ -1115,12 +1144,49 @@ function openLoanModal() {
   showModal(loanModalHTML(cur));
 }
 
+// ── 온라인 잠수(AFK) 방지 UI ───────────────────────────────
+function afkCountHTML(state, ctx) {
+  if (!ctx.online || state.status !== 'playing' || !state.afkDeadline) return '';
+  const cur = currentPlayer(state);
+  if (!cur || cur.isAI || cur.afk) return '';
+  const remain = Math.max(0, state.afkDeadline - (Date.now() - S.serverSkew));
+  const sec = Math.max(1, Math.ceil(remain / 1000));
+  return `<span class="afk-count" data-afk-at="${Date.now() + remain}">⏱️ <b>${sec}초</b> 뒤 AI 대행</span>`;
+}
+function afkResumeHTML(ctx, cur) {
+  if (!ctx.online || !cur || cur.isAI || !cur.afk) return '';
+  if (ctx.myId !== cur.id) return '';
+  return `<button class="afk-resume-btn" type="button" data-afk-resume>🙋 직접 플레이 복귀</button>`;
+}
+let lastActivitySent = 0;
+function sendActivity(force) {
+  if (!S.online || !S.online.ws || !S.online.room || S.view !== 'game') return;
+  if (S.online.room.status !== 'playing') return;
+  const now = Date.now();
+  if (!force && now - lastActivitySent < 500) return;
+  lastActivitySent = now;
+  try { sendRoom({ t: 'activity' }); } catch (e) { /* ignore */ }
+}
+function updateAfkClocks() {
+  for (const el of document.querySelectorAll('[data-afk-at]')) {
+    const at = Number(el.dataset.afkAt);
+    const sec = Math.max(0, Math.ceil((at - Date.now()) / 1000));
+    const b = el.querySelector('b'); if (b) b.textContent = sec + '초';
+    if (sec <= 2) el.classList.add('urgent');
+  }
+}
+setInterval(updateAfkClocks, 200);
+['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => sendActivity(false), true));
+
 function primaryBtnHTML(state, ctx, cur) {
   if (ANIM.busy) {
     const txt = ANIM.stage === 'roll' ? '🎲 주사위 굴리는 중…' : (ANIM.stage === 'move' ? '🚶 이동 중…' : (ANIM.stage === 'badge' ? '🎲 주사위 결과' : '✨ 도착'));
     return `<button class="roll-btn" type="button" disabled><span class="em">⏳</span>${txt}</button>`;
   }
   if (state.status === 'finished') return `<button class="roll-btn" type="button" disabled><span class="em">🏁</span>게임 종료</button>`;
+  if (cur.afk && !cur.isAI) {
+    return `<button class="roll-btn afk-run" type="button" disabled><span class="em">🤖</span>${esc(cur.name)} AI 대행 중…</button>`;
+  }
   if (cur.isAI || !iControl(ctx, cur)) {
     const label = cur.isAI ? `🤖 ${esc(cur.name)} 생각 중…` : `${cur.avatar} ${esc(cur.name)} 차례…`;
     return `<button class="roll-btn" type="button" disabled><span class="em">⏳</span>${label}</button>`;
@@ -1146,7 +1212,9 @@ function jailBtnsHTML(state, ctx, cur) {
 function centerMHTML(state, ctx) {
   const cur = currentPlayer(state);
   const badge = turnBadgeText(state);
-  let h = `<div class="turnline"><span class="em">${cur.avatar}</span><b>${esc(cur.name)}</b>${cur.isAI ? ' (AI)' : ''} 차례 <span class="turncnt">${badge}</span></div>`;
+  let h = `<div class="turnline"><span class="em">${cur.avatar}</span><b>${esc(cur.name)}</b>${cur.isAI ? ' (AI)' : ''}${cur.afk && !cur.isAI ? ' <span class="afk-tag">🤖 AI 대행</span>' : ''} 차례 <span class="turncnt">${badge}</span></div>`;
+  const afkC = afkCountHTML(state, ctx);
+  if (afkC) h += `<div class="afk-line">${afkC}</div>`;
   h += `<div class="curchip">${currentTileChipHTML(state, cur)}</div>`;
   h += `<div class="dice-row">${diceHTML(state)}</div>`;
   h += `<div class="center-actions">${primaryBtnHTML(state, ctx, cur)}`;
@@ -1154,7 +1222,7 @@ function centerMHTML(state, ctx) {
   if (jb) h += `<div class="jail-row">${jb}</div>`;
   h += `</div>`;
   const lb = loanBtnHTML(state, ctx, cur);
-  h += `<div class="center-subrow"><button class="card-btn" type="button" data-act="hand">🎁 복지 카드 <span class="cnt">${handCount(cur)}장</span></button>${lb}</div>`;
+  h += `<div class="center-subrow"><button class="card-btn" type="button" data-act="hand">🎁 복지 카드 <span class="cnt">${handCount(cur)}장</span></button>${lb}${afkResumeHTML(ctx, cur)}</div>`;
   h += `<div class="log-m">${logsHTML(state, 2, 'line') || '<div class="log-line">아직 기록이 없어요</div>'}</div>`;
   return h;
 }
@@ -1163,9 +1231,9 @@ function centerPCHTML(state, ctx) {
   const cur = currentPlayer(state);
   const badge = turnBadgeText(state);
   const d = state.dice;
-  let h = `<div class="cp-turn"><span class="em">${cur.avatar}</span><b>${esc(cur.name)}</b>${cur.isAI ? ' (AI)' : ''} 차례 <span class="turncnt">${badge}</span></div>`;
+  let h = `<div class="cp-turn"><span class="em">${cur.avatar}</span><b>${esc(cur.name)}</b>${cur.isAI ? ' (AI)' : ''}${cur.afk && !cur.isAI ? ' <span class="afk-tag">🤖 AI 대행</span>' : ''} 차례 <span class="turncnt">${badge}</span> ${afkCountHTML(state, ctx)}</div>`;
   h += `<div class="cp-dice">${diceHTML(state)}<span class="dice-sum">${ANIM.busy && ANIM.rolling ? '🎲 굴리는 중…' : (d ? `${d[0]} + ${d[1]} = <b>${d[0] + d[1]}</b>` : '주사위를 굴려 주세요')}</span></div>`;
-  h += `<div class="cp-actions">${primaryBtnHTML(state, ctx, cur)}<button class="card-btn" type="button" data-act="hand">🎁 복지 카드 <span class="cnt">${handCount(cur)}장</span></button>${loanBtnHTML(state, ctx, cur)}</div>`;
+  h += `<div class="cp-actions">${primaryBtnHTML(state, ctx, cur)}<button class="card-btn" type="button" data-act="hand">🎁 복지 카드 <span class="cnt">${handCount(cur)}장</span></button>${loanBtnHTML(state, ctx, cur)}${afkResumeHTML(ctx, cur)}</div>`;
   const jb = jailBtnsHTML(state, ctx, cur);
   if (jb) h += `<div class="cp-jail-row">${jb}</div>`;
   h += `<div class="cp-tile"><div class="ct-cap">현재 칸</div>${currentTilePCHTML(state, cur)}</div>`;
@@ -1183,6 +1251,7 @@ function playersMHTML(state, ctx) {
     if (p.bankrupt) badges += '<span class="pbadge out">파산</span>';
     else if (isCur) badges += `<span class="pbadge myturn">${ctx.online ? (isMe ? '내 차례' : '차례') : '차례'}</span>`;
     if (p.isAI) badges += '<span class="pbadge ai">AI</span>';
+    if (p.afk && !p.isAI && !p.bankrupt) badges += '<span class="pbadge afk">🤖 대행</span>';
     if (p.jail > 0 && !p.bankrupt) badges += `<span class="pbadge jail">🌙 ${p.jail}</span>`;
     const loanChip = p.loan > 0 && !p.bankrupt ? `<span class="ploan">🏦 대출 ${p.loanTurns}턴 남음</span>` : '';
     return `<div class="pcard ${isCur ? 'cur' : ''} ${p.bankrupt ? 'out' : ''}" style="--pc:${p.color}">
@@ -1206,6 +1275,7 @@ function playersPCHTML(state, ctx) {
     if (p.bankrupt) badges += '<span class="badge-out">파산</span>';
     else if (isCur) badges += `<span class="badge-turn">${ctx.online ? (isMe ? '내 차례' : '차례') : '차례'}</span>`;
     if (p.isAI) badges += '<span class="badge-ai">AI</span>';
+    if (p.afk && !p.isAI && !p.bankrupt) badges += '<span class="badge-afk">🤖 AI 대행</span>';
     if (p.jail > 0 && !p.bankrupt) badges += `<span class="badge-jail">🌙 ${p.jail}턴</span>`;
     if (p.loan > 0 && !p.bankrupt) badges += `<span class="badge-loan">🏦 대출 ${won(p.loan)} · ${p.loanTurns}턴</span>`;
     const pct = Math.max(4, Math.round((totalAssets(state, p) / maxAssets) * 100));
@@ -1292,6 +1362,7 @@ function renderDecision(ctx) {
   const cur = currentPlayer(state);
   const root = $('#decisionRoot');
   const kind = decisionKind(state, ctx);
+  dbg('rd kind=' + kind, 'ph=' + state.phase, 'busy=' + ANIM.busy, 'cur=' + (cur && cur.id.slice(-4)), 'my=' + (ctx.myId || '').slice(-4));
   if (!kind) {
     if (S.lastDecisionKey) { root.innerHTML = ''; S.lastDecisionKey = ''; }
     return;
@@ -1301,8 +1372,8 @@ function renderDecision(ctx) {
     cash: state.players.map((p) => [p.cash, p.releaseCards, p.skipToll, p.loan, p.loanTurns, p.loanUsed]), props: state.players.map((p) => p.props),
     jail: cur ? cur.jail : 0, host: ctx.room ? ctx.room.hostId : null, mode: state.mode, reason: state.endReason,
   });
-  if (key === S.lastDecisionKey) return;
-  S.lastDecisionKey = key;
+  if (key === S.lastDecisionKey) { dbg('rd same-key skip'); return; }
+  dbg('rd render kind=' + kind);
   let html = '';
   if (kind === 'result') html = resultModalHTML(state, ctx);
   else if (kind === 'buy') html = buyModalHTML(state, cur);
@@ -1311,6 +1382,10 @@ function renderDecision(ctx) {
   else if (kind === 'card') html = cardModalHTML(state);
   else if (kind === 'debt') html = debtModalHTML(state, cur);
   else if (kind === 'build') html = buildModalHTML(state, cur);
+  if (kind === 'card') playSfx('card');
+  if (kind === 'result') playSfx('win');
+  // 모달을 만든 뒤에 키를 저장한다 — 생성 중 오류가 나도 모달이 영영 막히지 않게
+  S.lastDecisionKey = key;
   root.innerHTML = html;
 }
 
@@ -1320,6 +1395,7 @@ function decisionKind(state, ctx) {
   const cur = currentPlayer(state);
   if (!cur) return null;
   if (cur.isAI) return null; // AI 차례에는 결정 모달을 띄우지 않는다
+  if (cur.afk) return null;  // AI 대행 중인 사람에게도 모달 대신 중앙 '🤖 AI 대행 중' + 복귀 버튼만
   if (!iControl(ctx, cur)) return null;
   if (state.phase === 'buy' || state.phase === 'toll' || state.phase === 'warp' || state.phase === 'card' || state.phase === 'debt' || state.phase === 'build') return state.phase;
   return null;
@@ -1466,12 +1542,15 @@ function debtModalHTML(state, cur) {
 function resultModalHTML(state, ctx) {
   const winner = state.players.find((p) => p.id === state.winnerId);
   const me = S.profile ? S.profile.pid : null;
-  const rows = (state.ranking || []).map((r) => `<div class="rank-row ${r.id === me ? 'me' : ''}" style="--pc:${r.color}">
+  const rows = (state.ranking || []).map((r) => {
+    const gp = state.players.find((x) => x.id === r.id);
+    return `<div class="rank-row ${r.id === me ? 'me' : ''}" style="--pc:${r.color}">
     <span class="rk r${r.rank <= 3 ? r.rank : ''}">${r.rank}</span>
     <span class="ra">${r.avatar}</span>
-    <span class="rn">${esc(r.name)}${r.isAI ? ' <small style="color:#8B95A1;font-weight:700">AI</small>' : ''}${r.bankrupt ? ' <small style="color:#B42318;font-weight:700">파산</small>' : ''}</span>
+    <span class="rn">${esc(r.name)}${r.isAI ? ' <small style="color:#8B95A1;font-weight:700">AI</small>' : ''}${r.bankrupt ? ' <small style="color:#B42318;font-weight:700">파산</small>' : ''}${gp && gp.kicked ? ' <small style="color:#B42318;font-weight:700">⏱️ 잠수 퇴장</small>' : ''}</span>
     <span class="rs"><b>총자산 ${won(r.assets)}</b>현금 ${won(r.cash)} · 상권 ${r.props}곳</span>
-  </div>`).join('');
+  </div>`;
+  }).join('');
   let actions = '';
   if (ctx.online) {
     const isHost = ctx.room && ctx.room.hostId === me;
@@ -1479,8 +1558,10 @@ function resultModalHTML(state, ctx) {
       actions = `<div class="m-actions"><button class="m-btn primary" type="button" data-act="restart_online">🔁 같은 멤버로 다시 하기</button><button class="m-btn ghost" type="button" data-act="to_lobby">로비로 돌아가기</button></div>`;
     } else {
       const watching = !state.players.some((p) => p.id === me);
+      const kickedMe = state.players.some((p) => p.id === me && p.kicked);
+      const note = kickedMe ? '⏱️ 잠수(AI 대행)로 강제 퇴장 · 다음 판 불참' : (watching ? '👀 관전 중 · 방장이 다시 시작하면 합류' : '방장만 다시 시작 가능');
       actions = `<div class="m-actions"><button class="m-btn ghost" type="button" data-act="to_lobby">로비로 돌아가기</button></div>`
-        + `<div class="chip-row center"><span class="mini-chip">${watching ? '👀 관전 중 · 방장이 다시 시작하면 합류' : '방장만 다시 시작 가능'}</span></div>`;
+        + `<div class="chip-row center"><span class="mini-chip${kickedMe ? ' due' : ''}">${note}</span></div>`;
     }
   } else {
     actions = `<div class="m-actions row"><button class="m-btn ghost" type="button" data-act="to_lobby">로비로</button><button class="m-btn primary" type="button" data-act="again_local">🔁 한 판 더</button></div>`;
@@ -1632,6 +1713,7 @@ function renderGame() {
   const ctx = activeGame(); if (!ctx) return;
   const st = ctx.state;
   if (!st.rollSeq && !st.lastRoll) ANIM.lastRollSeq = 0;
+  dbg('rg busy=' + ANIM.busy, 'seq=' + (st.lastRoll && st.lastRoll.seq), 'last=' + ANIM.lastRollSeq, 'ph=' + st.phase, 'turn=' + st.turn, 'tc=' + st.turnCount);
   if (ANIM.busy) return; // 연출이 끝나면 renderGame 이 다시 불린다
   if (st.status === 'playing' && st.lastRoll && st.lastRoll.seq !== ANIM.lastRollSeq) {
     ANIM.lastRollSeq = st.lastRoll.seq;
@@ -1666,15 +1748,24 @@ function sendRoom(obj) {
   try { ws.send(JSON.stringify(obj)); return true; } catch (e) { toast('전송하지 못했어요.'); return false; }
 }
 
+const ACTION_SFX = {
+  buy: 'buy', build: 'build', build_to: 'build', pay_toll: 'toll', use_skip: 'toll', warp: 'card',
+  sell: 'salary', sell_building: 'salary', sell_all: 'salary', debt_pay: 'salary', end_turn: 'turn',
+};
 function act(action) {
   if (ANIM.busy) return;
   const ctx = activeGame(); if (!ctx) return;
-  if (ctx.online) { sendRoom({ t: 'action', action }); return; }
+  if (ctx.online) {
+    sendRoom({ t: 'action', action });
+    if (action && ACTION_SFX[action.type]) playSfx(ACTION_SFX[action.type]);
+    return;
+  }
   const st = S.local.state; const cur = currentPlayer(st);
   if (!cur) return;
   if (cur.isAI) return; // AI 차례에는 사람이 조작하지 않는다
   const res = applyAction(st, cur.id, action);
   if (!res.ok) { toast(res.error || '할 수 없는 동작이에요.'); return; }
+  if (action && ACTION_SFX[action.type]) playSfx(ACTION_SFX[action.type]);
   renderGame();
 }
 
@@ -1835,6 +1926,9 @@ function bindEvents() {
   $('#btnInviteLink').addEventListener('click', () => openInviteModal('link'));
   $('#btnInviteQr').addEventListener('click', () => openInviteModal('qr'));
   $('#btnLeave').addEventListener('click', openLeaveConfirm);
+  const bBgm = $('#btnBgm'); if (bBgm) bBgm.addEventListener('click', () => { if (window.MB_Sound) window.MB_Sound.toggleBgm(); });
+  const bSfx = $('#btnSfx'); if (bSfx) bSfx.addEventListener('click', () => { if (window.MB_Sound) window.MB_Sound.toggleSfx(); });
+  if (window.MB_Sound) window.MB_Sound.updateButtons();
   $('#copyBtnPC').addEventListener('click', async () => {
     const room = S.online.room; if (!room) return;
     const ok = await copyText(inviteUrl(room.code));
@@ -1910,6 +2004,8 @@ function bindEvents() {
       act({ type: 'sell', tile: idx });
       return;
     }
+    const afkR = e.target.closest('[data-afk-resume]');
+    if (afkR) { if (S.online.ws) sendRoom({ t: 'afk_resume' }); return; }
     const lo = e.target.closest('[data-loan-open]');
     if (lo) { openLoanModal(); return; }
     const ladd = e.target.closest('[data-loan-add]');

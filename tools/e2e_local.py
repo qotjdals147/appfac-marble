@@ -223,6 +223,22 @@ def main():
         check('타일24 좌상단', boxes['t24']['x'] < 20 and boxes['t24']['y'] < 20, boxes['t24'])
 
         page.wait_for_timeout(200)
+        check('로컬·AI전에는 잠수(AFK) UI 없음', page.locator('.afk-count, .afk-resume-btn').count() == 0)
+        # 사운드 토글 (모바일 헤더 🎵/🔊 · localStorage · Web Audio 예외 없음)
+        check('사운드: 게임 헤더에 🎵/🔊 토글 버튼', page.locator('#btnBgm').is_visible() and page.locator('#btnSfx').is_visible() and page.evaluate('!!window.MB_Sound'))
+        sb1 = page.locator('#btnBgm').bounding_box(); sb2 = page.locator('#btnSfx').bounding_box()
+        check('사운드: 모바일 390px 헤더 안에 컴팩트 배치', bool(sb1 and sb2 and sb1['x'] >= 0 and sb2['x'] + sb2['width'] <= 391 and abs(sb1['y'] - sb2['y']) <= 2 and sb1['width'] <= 44 and sb2['width'] <= 44), (sb1, sb2))
+        page.locator('#btnSfx').click()
+        check('사운드: 🔊 클릭 → 효과음 OFF + localStorage', page.locator('#btnSfx').get_attribute('aria-pressed') == 'false' and page.evaluate("localStorage.getItem('mb_sfx')") == '0' and page.evaluate('window.MB_Sound.sfxOn()') is False)
+        page.locator('#btnSfx').click()
+        check('사운드: 다시 클릭 → 효과음 ON', page.locator('#btnSfx').get_attribute('aria-pressed') == 'true' and page.evaluate('window.MB_Sound.sfxOn()') is True)
+        page.locator('#btnBgm').click()
+        check('사운드: 🎵 클릭 → 배경음 OFF + localStorage', page.locator('#btnBgm').get_attribute('aria-pressed') == 'false' and page.evaluate("localStorage.getItem('mb_bgm')") == '0' and page.evaluate('window.MB_Sound.bgmOn()') is False)
+        page.locator('#btnBgm').click()
+        check('사운드: 다시 클릭 → 배경음 ON', page.evaluate('window.MB_Sound.bgmOn()') is True)
+        ok_sfx = page.evaluate("""() => { try { ['dice','step','buy','build','salary','card','toll','double','win','turn'].forEach((n) => window.MB_Sound.play(n)); return true; } catch (e) { return String(e); } }""")
+        check('사운드: 모든 효과음 호출 예외 없음', ok_sfx is True, ok_sfx)
+        check('사운드: AudioContext 안전(미지원/일시정지 포함 예외 없음)', page.evaluate("(() => { try { const s = window.MB_Sound.ctxState(); return s === 'running' || s === 'suspended' || s === 'none'; } catch (e) { return false; } })()"), page.evaluate('window.MB_Sound.ctxState()'))
         page.screenshot(path=str(OUT / 'marble-game-solo-m-start.png'))
 
         # 첫 턴 진행(사람) — fast 모드에서도 연출 뒤 반영

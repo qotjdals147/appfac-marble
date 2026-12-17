@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FILES = [
     'index.html',
     'css/common.css', 'css/board.css', 'css/app.css',
-    'js/app.js', 'js/rules.js', 'js/qr.js',
+    'js/app.js', 'js/rules.js', 'js/qr.js', 'js/sound.js',
     'fonts/PretendardVariable.woff2',
     'privacy/index.html', 'terms/index.html',
     'ads.txt', 'robots.txt', 'sitemap.xml', 'google40c25099bad94a85.html',
