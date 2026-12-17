@@ -136,6 +136,7 @@ export class MarbleLobby {
     this.ctx = ctx;
     this.env = env;
     this.registry = {};
+    this.revalidatedAt = 0;
     this.ctx.blockConcurrencyWhile(async () => {
       const saved = await this.ctx.storage.get('registry');
       if (saved && typeof saved === 'object') this.registry = saved;
@@ -150,11 +151,13 @@ export class MarbleLobby {
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
       this.prune(Date.now());
+      await this.revalidate();
       server.send(JSON.stringify({ t: 'rooms', rooms: this.list() }));
       return new Response(null, { status: 101, webSocket: client });
     }
     if (url.pathname === '/list') {
       if (this.prune(Date.now())) await this.save();
+      await this.revalidate();
       return json({ ok: true, rooms: this.list() });
     }
     if (url.pathname === '/update' && request.method === 'POST') {
@@ -196,6 +199,35 @@ export class MarbleLobby {
       return (b.createdAt || 0) - (a.createdAt || 0);
     });
     return arr.map((r) => ({ ...r, count: r.count, status: r.status }));
+  }
+
+  // 등록부의 오래된 방(사람 0명 의심)을 실제 RoomDO 에 물어 확인하고, 접속자가 0명이면 정리한다.
+  // 예전 버전에서 끊김을 못 알린 유령방도 배포 후 첫 목록 호출에서 함께 사라진다. (30초에 한 번만 확인)
+  async revalidate() {
+    const now = Date.now();
+    if (this.revalidatedAt && now - this.revalidatedAt < 30000) return false;
+    this.revalidatedAt = now;
+    let changed = false;
+    const codes = Object.keys(this.registry).filter((c) => {
+      const r = this.registry[c];
+      return r && now - (r.updatedAt || r.createdAt || 0) >= GHOST_GRACE_MS;
+    });
+    for (const code of codes) {
+      try {
+        const stub = this.env.ROOM.get(this.env.ROOM.idFromName(code));
+        const d = await (await stub.fetch('https://room/info')).json();
+        if (!d.exists || !(Number(d.alive) > 0)) {
+          try { await stub.fetch('https://room/gc'); } catch (e) { /* ignore */ }
+          delete this.registry[code];
+          changed = true;
+        } else if (d.status && this.registry[code] && d.status !== this.registry[code].status) {
+          this.registry[code].status = d.status;
+          changed = true;
+        }
+      } catch (e) { /* 확인 실패한 방은 그대로 둔다 */ }
+    }
+    if (changed) { await this.save(); this.broadcast(); }
+    return changed;
   }
 
   async save() {
@@ -258,9 +290,18 @@ export class MarbleRoom {
         mode: this.room.mode,
         status: this.room.status,
         count: this.room.players.length,
+        alive: this.humanConnections(),
         locked: this.room.visibility === 'password',
         inviteOnly: this.room.visibility === 'invite',
       });
+    }
+    // 유령방 정리 요청 — 실제 접속자가 0명이면 방 상태를 없앤다(로비가 오래된 방을 검증할 때 부른다)
+    if (url.pathname === '/gc') {
+      if (!this.room) return json({ ok: true, exists: false });
+      const alive = this.humanConnections();
+      if (alive > 0) return json({ ok: false, alive });
+      await this.disposeGhost();
+      return json({ ok: true, disposed: true });
     }
     if (url.pathname === '/init' && request.method === 'POST') {
       if (this.room) return json({ ok: false, error: 'exists' }, 409);

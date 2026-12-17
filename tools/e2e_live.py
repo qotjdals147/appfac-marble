@@ -275,7 +275,7 @@ def main():
         wait_sel(P, '#modalRoot .hand-cards', 4)
         hand = P.locator('#modalRoot').inner_text()
         check('라이브 보유함: 🃏 랜덤 카드 · 즉시 발동/보유 후 사용 배지', '랜덤 카드 보유함' in hand and P.locator('#modalRoot .timing-badge.keep').count() == 1 and P.locator('#modalRoot .timing-badge.instant').count() == 1)
-        check('라이브 보유함: 통행료 100·50·30% 3줄 + 야근 면제권', P.locator('#modalRoot .hand-card').count() == 4 and '100%' in hand and '30%' in hand)
+        check('라이브 보유함: 통행료 100·50·30% 3줄 + 야근 면제권 + 인상 쿠폰 4종', P.locator('#modalRoot .hand-card').count() == 8 and '100%' in hand and '30%' in hand and '인상 쿠폰' in hand)
         P.wait_for_timeout(150)
         P.screenshot(path=str(OUT / 'marble-live-card-hand-pc.png'))
         P.locator('#modalRoot [data-ui="close"]').first.click()
