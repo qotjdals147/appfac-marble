@@ -742,14 +742,14 @@ def main():
         check('워프: 클릭 직후 시계방향 호핑 연출 재생(연출 잠금)', bool(busy_seen))
         wait_until(lambda: state(wp)['phase'] != 'warp' and not wp.evaluate('window.AppFacMarble.anim().busy'), 6.0)
         stw2 = state(wp)
-        check('워프 24→3 연남동: 월급날 지나쳐 +₩200만 지급', stw2['players'][0]['pos'] == 3 and stw2['players'][0]['cash'] == cash_w1 + 200,
+        check('워프 24→3 연남동: 월급날 지나쳐 +₩40만 지급', stw2['players'][0]['pos'] == 3 and stw2['players'][0]['cash'] == cash_w1 + 40,
               f"pos={stw2['players'][0]['pos']} cash={stw2['players'][0]['cash']}")
 
         warp_setup(24)
         wp.locator('#tilesLayer [data-tile="0"]').click()
         wait_until(lambda: state(wp)['phase'] != 'warp' and not wp.evaluate('window.AppFacMarble.anim().busy'), 6.0)
         stw3 = state(wp)
-        check('워프 24→0 월급날 도착: +₩200만 지급', stw3['players'][0]['pos'] == 0 and stw3['players'][0]['cash'] == 1200, f"cash={stw3['players'][0]['cash']}")
+        check('워프 24→0 월급날 도착: +₩40만 지급', stw3['players'][0]['pos'] == 0 and stw3['players'][0]['cash'] == 1040, f"cash={stw3['players'][0]['cash']}")
         check('워프 연출 콘솔 오류 0', len(errw) == 0, errw[:3])
         ctxw.close()
 

@@ -3,7 +3,7 @@
 // 모든 금액 단위는 '만원'(정수).
 
 export const START_CASH = 700;
-export const SALARY = 200;        // 월급날 통과·도착
+export const SALARY = 40;         // 월급날 통과·도착
 export const JAIL_FINE = 50;      // 야근지옥 보석금
 export const JAIL_TURNS = 3;      // 야근지옥 기본 휴식 턴
 export const SELL_RATE = 0.8;     // 매각 환급률 (자산가치 기준)

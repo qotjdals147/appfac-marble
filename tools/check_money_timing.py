@@ -168,10 +168,10 @@ def main():
             p.screenshot(path=str(OUT / 'marble-money-timing-fix.png'))
             print(f'    · 스크린샷 {OUT / "marble-money-timing-fix.png"}')
 
-        # 2) 월급날 통과 — 30(황리단)에서 3칸 → 1(성수동), 0번 통과 월급 +200
+        # 2) 월급날 통과 — 30(황리단)에서 3칸 → 1(성수동), 0번 통과 월급 +40
         r2 = run_scenario(p, base_setup.replace('POS0', '30'), 2, 1, '월급')
         if r2:
-            check('월급: 700 → 900 (+200 통과 월급)', r2['cash1'][0] == 900, r2['cash1'])
+            check('월급: 700 → 740 (+40 통과 월급)', r2['cash1'][0] == 740, r2['cash1'])
 
         # 3) AI가 랜덤 카드 칸에 도착 → 뽑은 사람(AI) 외 화면에 카드 공개 배너가 떴다가 3.3초 뒤 사라짐
         p.goto(BASE_SLOW, wait_until='load')

@@ -184,20 +184,20 @@ function newGame2() {
   {
     const st = warpState(24); // 24 → 3 연남동 (월급날을 지나침)
     const r = applyAction(st, 'p1', { type: 'warp', tile: 3 });
-    ok('워프 24→3 연남동: 월급날 통과 +₩200만', r.ok && st.players[0].pos === 3 && st.players[0].cash === 1200,
+    ok('워프 24→3 연남동: 월급날 통과 +₩40만', r.ok && st.players[0].pos === 3 && st.players[0].cash === 1040,
       `pos=${st.players[0].pos} cash=${st.players[0].cash}`);
     ok('워프 통과 로그', st.log.some((l) => l.text.includes('월급날 통과')), st.log.slice(-3).map((l) => l.text).join(' | '));
   }
   {
     const st = warpState(10); // 10 → 5 (한 바퀴 돌아 월급날 통과)
     const r = applyAction(st, 'p1', { type: 'warp', tile: 5 });
-    ok('워프 10→5: 월급 +₩200만 · steps 27', r.ok && st.players[0].cash === 1200 && st.lastWarp.steps === 27,
+    ok('워프 10→5: 월급 +₩40만 · steps 27', r.ok && st.players[0].cash === 1040 && st.lastWarp.steps === 27,
       `cash=${st.players[0].cash} steps=${st.lastWarp.steps}`);
   }
   {
     const st = warpState(24); // 24 → 0 월급날 도착
     const r = applyAction(st, 'p1', { type: 'warp', tile: 0 });
-    ok('워프 24→0 월급날 도착: 월급 +₩200만', r.ok && st.players[0].pos === 0 && st.players[0].cash === 1200 && st.phase === 'end',
+    ok('워프 24→0 월급날 도착: 월급 +₩40만', r.ok && st.players[0].pos === 0 && st.players[0].cash === 1040 && st.phase === 'end',
       `cash=${st.players[0].cash} phase=${st.phase}`);
   }
   {
