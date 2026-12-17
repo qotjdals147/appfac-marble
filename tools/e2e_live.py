@@ -221,9 +221,9 @@ def main():
               all(k in src_js for k in ('trackMoneyFlow', 'money-float', 'money-chip', 'money-banner', 'flyMoneyChips')))
         check('라이브 app.js+css: 고속열차는 팝업 대신 보드 칸 직접 클릭(warp-pick)', 'warpModalHTML' not in src_js and 'warp-pick' in src_js and 'warp-pick' in src_css and '보드에서 눌러' in src_js)
         check('라이브 app.js: AFK 는 주사위 대기(idle)에서만 · 연출 중 배지 숨김',
-              "state.phase !== 'idle' || !state.afkDeadline" in src_js and 'if (ANIM.busy) return ''; // 주사위·이동·워프 연출 중에는' in src_js)
+              "state.phase !== 'idle' || !state.afkDeadline" in src_js and "if (ANIM.busy) return ''; // 주사위·이동·워프 연출 중에는" in src_js)
         check('라이브 app.js: 더블 알림 초기화(clearCenterNotice) 적용', 'function clearCenterNotice' in src_js and 'clearCenterNotice(); // 직전 더블 알림' in src_js)
-        check('라이브 app.js: 수동 턴 종료 제거·무조건 자동 넘김 + 매입·건설 pop-build 연출', 'endActionAvailable' not in src_js and 'function trackBoardPop' in src_js and 'pop-build' in src_js and 'autoEnd: 600' in src_js)
+        check('라이브 app.js: 수동 턴 종료 제거·무조건 자동 넘김 + 매입·건설 pop-build 연출', 'endActionAvailable' not in src_js and 'function trackBoardPop' in src_js and 'pop-build' in src_js and 'autoEnd: 850' in src_js)
         check('라이브 css: pop-build 키프레임', 'popBuild' in src_css)
         check('라이브 app.js+css: 접이식 [🏦 은행 대출] + 단 1회·3턴 자동 상환 안내', all(k in src_js for k in ('data-loan-toggle', '한 게임에 <b>단 1회</b>만 가능', 'data-loan-done')) and '.loan-toggle' in src_css and '.lb-rule' in src_css)
         check('로비 타이틀', '앱팩마블' in M.title(), M.title())
