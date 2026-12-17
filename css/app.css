@@ -643,19 +643,6 @@ button { -webkit-tap-highlight-color: transparent; }
 .m-btn.small { height: 36px; font-size: 12.5px; border-radius: 10px; }
 .m-note { font-size: 11px; font-weight: 600; color: var(--muted); text-align: center; line-height: 1.5; margin-top: 8px; letter-spacing: -.02em; }
 
-/* 선택지 그리드 (고속열차) */
-.warp-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 12px; }
-.warp-btn {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  min-height: 48px; border-radius: 11px; border: 1.5px solid var(--line); background: #FFFFFF;
-  padding: 4px 2px; text-align: center;
-}
-.warp-btn .wb-top { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 800; letter-spacing: -.04em; white-space: nowrap; }
-.warp-btn .wb-top i { width: 7px; height: 7px; border-radius: 2px; display: inline-block; flex: none; }
-.warp-btn .wb-sub { font-size: 9px; font-weight: 650; color: var(--muted); white-space: nowrap; }
-.warp-btn.foe { background: #FFF6F5; border-color: #F7D4CF; }
-.warp-btn.mine { background: #F3F8FF; border-color: #CFE2FF; }
-
 /* 매각 목록 (debt / property) */
 .sell-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .sell-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 11px; background: #F7F8FA; border: 1px solid var(--line-soft); }
@@ -749,6 +736,33 @@ button { -webkit-tap-highlight-color: transparent; }
 @keyframes noticePop { 0% { opacity: 0; transform: translate(-50%, -50%) scale(.7); } 100% { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
 .salary-pop { position: absolute; transform: translate(-50%, -100%); font-size: calc(var(--bw) * .036); font-weight: 900; color: #0B7A54; background: #E6F8EF; border: 1.5px solid #9FE3C4; padding: 2px 8px; border-radius: 999px; white-space: nowrap; box-shadow: 0 4px 10px rgba(11, 122, 84, .22); animation: salaryUp .95s ease-out both; }
 @keyframes salaryUp { 0% { opacity: 0; transform: translate(-50%, -60%) scale(.7); } 18% { opacity: 1; transform: translate(-50%, -110%) scale(1.06); } 100% { opacity: 0; transform: translate(-50%, -260%) scale(1); } }
+
+/* 고속열차 워프 — 팝업 대신 보드 칸을 직접 눌러 고른다 */
+#board .tile.warp-pick { cursor: pointer; outline: 2px dashed #3182F6; outline-offset: -2px; animation: warpPulse 1.15s ease-in-out infinite; }
+#board .tile.warp-pick:hover, #board .tile.warp-pick:active { outline-style: solid; filter: brightness(1.05); }
+@keyframes warpPulse { 0%, 100% { box-shadow: inset 0 0 0 0 rgba(49, 130, 246, 0); } 50% { box-shadow: inset 0 0 0 2px rgba(49, 130, 246, .34); } }
+.warp-pick-hint { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: calc(var(--bw) * .034); font-weight: 900; color: #1B64DA; background: #EAF2FF; border: 1.5px solid #CFE2FF; padding: calc(var(--bw) * .016) calc(var(--bw) * .03); border-radius: 14px; letter-spacing: -.03em; white-space: nowrap; animation: warpHintIn .3s ease-out both; }
+.warp-pick-hint .wph-sub { font-size: calc(var(--bw) * .026); font-weight: 750; color: #4A6FA5; }
+@keyframes warpHintIn { 0% { opacity: 0; transform: scale(.9); } 100% { opacity: 1; transform: scale(1); } }
+
+/* 돈 흐름 연출 — 카드 사이로 날아가는 💸 칩 · 카드 위 ±금액 · ‘누가 → 누구’ 배너 (모달보다 위 레이어) */
+#fxMoney { position: fixed; inset: 0; z-index: 980; pointer-events: none; overflow: hidden; }
+#fxMoney .money-chip { position: fixed; left: 0; top: 0; font-size: 18px; line-height: 1; will-change: transform, opacity; filter: drop-shadow(0 2px 3px rgba(15, 23, 42, .22)); }
+#fxMoney .money-float { position: fixed; transform: translate(-50%, 0); font-size: 12.5px; font-weight: 900; padding: 3px 8px; border-radius: 999px; white-space: nowrap; letter-spacing: -.02em; box-shadow: 0 4px 12px rgba(15, 23, 42, .18); }
+#fxMoney .money-float.plus { color: #0B7A54; background: #E6F8EF; border: 1.5px solid #9FE3C4; }
+#fxMoney .money-float.minus { color: #B42318; background: #FEECEB; border: 1.5px solid #FDA29B; }
+#fxMoney .money-banner { position: fixed; transform: translate(-50%, -50%); display: inline-flex; align-items: center; justify-content: center; gap: 6px; max-width: min(92vw, 620px); padding: 8px 14px; border-radius: 999px; background: rgba(25, 31, 40, .94); color: #fff; font-size: 13px; font-weight: 800; letter-spacing: -.03em; white-space: nowrap; box-shadow: 0 10px 26px rgba(15, 23, 42, .34); }
+#fxMoney .mb-arrow { color: #FFD43B; font-weight: 900; }
+#fxMoney .mb-sep { opacity: .45; }
+#fxMoney .mb-desc { font-weight: 750; overflow: hidden; text-overflow: ellipsis; }
+#fxMoney .mb-amt { font-weight: 900; }
+#fxMoney .mb-amt.in { color: #7BE3B3; }
+#fxMoney .mb-amt.out { color: #FFB4AE; }
+@media (max-width: 480px) {
+  #fxMoney .money-banner { font-size: 11.5px; padding: 7px 10px; gap: 4px; max-width: calc(100vw - 20px); }
+  #fxMoney .money-float { font-size: 11.5px; padding: 2px 7px; }
+  #fxMoney .money-chip { font-size: 16px; }
+}
 @keyframes dieRoll { 0% { transform: rotate(0deg) scale(1); } 25% { transform: rotate(-16deg) scale(1.1); } 50% { transform: rotate(14deg) scale(.94); } 75% { transform: rotate(-9deg) scale(1.06); } 100% { transform: rotate(0deg) scale(1); } }
 .die.rolling { animation: dieRoll .24s linear infinite; }
 @keyframes dieSettle { 0% { transform: scale(1.22); } 55% { transform: scale(.93); } 100% { transform: scale(1); } }

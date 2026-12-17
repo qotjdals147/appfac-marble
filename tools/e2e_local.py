@@ -130,9 +130,16 @@ def solo_autoplay(page, max_steps=2000, use_center='#centerM'):
             else:
                 page.locator('#decisionRoot [data-act="pay_toll"]').first.click()
         elif phase == 'warp':
-            if not wait_sel(page, '#decisionRoot .warp-btn', 5):
+            # 팝업 없이 보드 칸을 직접 눌러 워프한다
+            wk = page.locator(f'{use_center} .warp-pick-hint:visible')
+            if not wk.count():
+                page.wait_for_timeout(40)
                 continue
-            page.locator('#decisionRoot .warp-btn').first.click()
+            pick = page.locator('#tilesLayer [data-tile].warp-pick').first
+            if not pick.count():
+                page.wait_for_timeout(40)
+                continue
+            pick.click()
         elif phase == 'card':
             if not wait_sel(page, '#decisionRoot [data-act="card_ok"]', 5):
                 continue
@@ -454,6 +461,44 @@ def main():
         dt_b = time.time() - t_b
         check('건설 후: 버튼 없이 ~0.6초 뒤 자동으로 다음 참가자(P2) 턴', bool(adv_b) and 0.45 <= dt_b <= 2.4, f'{dt_b:.2f}s')
 
+        # 자유 건설(주사위 전 원격 건설) 제거 — 내 차례 idle 에 내 상권을 눌러도 건설 버튼은 없고 매각만
+        page.evaluate('''() => { const st = window.AppFacMarble.state(); st.turn = 0; st.phase = 'idle'; st.pending = null; st.currentCard = null; st.lastDouble = false; window.AppFacMarble.refresh(); }''')
+        page.wait_for_timeout(200)
+        page.locator('#tilesLayer [data-tile="5"]').click()
+        prop_modal = wait_sel(page, '#modalRoot .modal-overlay', 2)
+        check('자유 건설 제거: 내 상권 클릭 모달에 건설 버튼 없음 (매각만)',
+              bool(prop_modal) and page.locator('#modalRoot [data-property-build]').count() == 0
+              and page.locator('#modalRoot [data-property-sell], #modalRoot [data-property-sell-building]').count() >= 1,
+              page.locator('#modalRoot').inner_text()[:70].replace('\n', ' ') if prop_modal else 'no modal')
+        page.locator('#modalRoot [data-ui="close"]').first.click()
+        page.wait_for_timeout(120)
+
+        # 규칙 엔진(브라우저가 실제로 쓰는 js/rules.js) — AI 재도착 건설만 · 턴 종료 원격 건설 금지
+        eng = page.evaluate('''async () => {
+            const R = await import('/js/rules.js');
+            const g = R.createGame('classic', [{ id: 'p1', name: 'A' }, { id: 'ai-1', name: 'AI', isAI: true, aiType: 'aggressive' }]);
+            const ai = g.players[1];
+            g.turn = 1; ai.cash = 1000;
+            g.phase = 'buy'; g.pending = { playerId: 'ai-1', tile: 3, cost: R.costOf(3, 0) };
+            const bought = R.applyAction(g, 'ai-1', { type: 'buy' });
+            const lvBuy = ai.props[3];
+            const phaseBuy = g.phase;
+            const a = R.aiChooseAction(g, ai);
+            let guard = 0;
+            while (a && a.type !== 'end_turn' && guard++ < 6) R.applyAction(g, ai.id, a);
+            const lvAfter = ai.props[3];
+            g.turn = 0; g.phase = 'idle'; g.pending = null;
+            const idleBuild = R.applyAction(g, 'p1', { type: 'build', tile: 3 });
+            return { bought: bought.ok, phaseBuy, lvBuy, aiAction: a && a.type, lvAfter,
+                     idleBuild: idleBuild.ok, idleError: idleBuild.error || '' };
+        }''')
+        check('AI 매입 직후 0단계 유지 · phase end 에서 end_turn 만 (원격 연속 건설 없음)',
+              eng['bought'] and eng['phaseBuy'] == 'end' and eng['lvBuy'] == 0 and eng['aiAction'] == 'end_turn' and eng['lvAfter'] == 0, eng)
+        check('브라우저 규칙 엔진: 내 차례 idle 원격 건설 거부', eng['idleBuild'] is False and '건설' in (eng['idleError'] or ''), eng)
+        # 다음(debt) 검증을 위해 P2 차례로 되돌려 둔다
+        page.evaluate('''() => { const st = window.AppFacMarble.state(); st.turn = 1; st.phase = 'idle'; st.pending = null; st.currentCard = null; st.lastDouble = false; window.AppFacMarble.refresh(); }''')
+        page.wait_for_timeout(150)
+
         # 현금 부족(debt) 모달: 건물만 매각(1→0) → 상권 전체 매각/일괄 매각 → 납부 → 대출 버튼
         page.evaluate('''() => {
             const st = window.AppFacMarble.state();
@@ -604,6 +649,109 @@ def main():
               f'{dt_t:.2f}s turn={state(pt)["turn"]} cash {pay_before}→{state(pt)["players"][0]["cash"]}')
         check('통행료 자동턴 콘솔 오류 0', len(errt) == 0, errt[:3])
         ctxt.close()
+
+        # 3d) 돈 흐름 연출 (모바일 390×844 · 비-fast) — 통행료 납부 시 카드 ±금액·💸 칩·‘누가 → 누구’ 배너
+        ctxmf = browser.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, locale='ko-KR')
+        block_ads(ctxmf)
+        mf = ctxmf.new_page()
+        errmf = []
+        mf.on('console', lambda m: errmf.append(m.text) if m.type == 'error' and 'ERR_FAILED' not in m.text else None)
+        mf.on('pageerror', lambda e: errmf.append('pageerror: ' + str(e)))
+        goto(mf, BASE_SLOW)
+        mf.fill('#nickInput', '성민')
+        mf.click('#btnLocal'); mf.wait_for_timeout(150)
+        mf.locator('#localCountRow [data-n="2"]').click(); mf.wait_for_timeout(100)
+        mf.click('#localGo'); mf.wait_for_timeout(350)
+        mf.evaluate("""() => { const st = window.AppFacMarble.state(); st.players[0].name = '성민'; st.players[1].name = '지우';
+            st.players[1].props = { 3: 1 }; st.players[0].pos = 0; st.turn = 0; st.phase = 'idle'; st.pending = null; st.lastDouble = false;
+            window.AppFacMarble.refresh(); }""")
+        mf.wait_for_timeout(200)
+        force_dice(mf, 2, 1)   # 0 → 3 연남동 (P2 1단계 상권) → 통행료 모달
+        mf.locator('#centerM [data-act="roll"]:visible:not([disabled])').first.click()
+        wait_sel(mf, '#decisionRoot [data-act="pay_toll"]', 6)
+        mf.locator('#decisionRoot [data-act="pay_toll"]').click()
+        banner = wait_sel(mf, '#fxMoney .money-banner', 3.0, visible=True)
+        mf.screenshot(path=str(OUT / 'marble-money-flow-m.png'))  # 배너·칩·플로팅이 한창일 때 모바일 캡처
+        chips = mf.locator('#fxMoney .money-chip')
+        floats = mf.locator('#fxMoney .money-float')
+        check('돈 흐름: 중앙 ‘누가 → 누구’ 배너 표시', bool(banner), banner.inner_text() if banner else '')
+        btxt = banner.inner_text().replace('\n', ' ') if banner else ''
+        check('돈 흐름: 배너에 지급자 → 수령자 · 통행료 · 금액', ('성민' in btxt and '지우' in btxt and '→' in btxt and '통행료' in btxt and '₩' in btxt), btxt)
+        check('돈 흐름: 💸 비행 칩 2개 이상', chips.count() >= 2, chips.count())
+        fminus = mf.locator('#fxMoney .money-float.minus')
+        fplus = mf.locator('#fxMoney .money-float.plus')
+        check('돈 흐름: 지급자 카드 -금액 · 수령자 카드 +금액 플로팅', fminus.count() >= 1 and fplus.count() >= 1,
+              f"minus={fminus.count()} plus={fplus.count()}")
+        if banner and chips.count() and fminus.count() and fplus.count():
+            bb = banner.bounding_box()
+            check('돈 흐름: 모바일에서 배너가 화면 안(0~390)에 들어옴', bb and bb['x'] >= 0 and bb['x'] + bb['width'] <= 391 and bb['y'] >= 0 and bb['y'] + bb['height'] <= 845, bb)
+            chb = chips.first.bounding_box()
+            fnb = fminus.first.bounding_box()
+            fpb = fplus.first.bounding_box()
+            check('돈 흐름: 칩·플로팅도 화면 밖으로 잘리지 않음',
+                  all(b and -5 <= b['x'] <= 391 and -5 <= b['y'] <= 845 for b in (chb, fnb, fpb)), (chb, fnb, fpb))
+            zx = mf.evaluate("() => getComputedStyle(document.getElementById('fxMoney')).zIndex")
+            check('돈 흐름: 모달(z 950)보다 위 레이어(z 980) → 모달에 가려지지 않음', str(zx) == '980', zx)
+            vis = mf.evaluate("""() => { const b = document.querySelector('#fxMoney .money-banner'); if (!b) return null;
+                const cs = getComputedStyle(b); const lay = getComputedStyle(document.getElementById('fxMoney'));
+                return { op: cs.opacity, vis: cs.visibility, z: lay.zIndex }; }""")
+            check('돈 흐름: 배너가 실제로 렌더됨(투명도>0 · 레이어 z 980)', bool(vis) and float(vis['op']) > 0.02 and vis['vis'] == 'visible' and vis['z'] == '980', vis)
+        mf.wait_for_timeout(1200)
+        check('돈 흐름 연출 콘솔 오류 0', len(errmf) == 0, errmf[:3])
+        ctxmf.close()
+
+        # 3e) 고속열차 워프 — 팝업 없이 보드 칸 직접 클릭 · 시계방향 호핑 · 월급날 통과 월급
+        ctxw = browser.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, locale='ko-KR')
+        block_ads(ctxw)
+        wp = ctxw.new_page()
+        errw = []
+        wp.on('console', lambda m: errw.append(m.text) if m.type == 'error' and 'ERR_FAILED' not in m.text else None)
+        wp.on('pageerror', lambda e: errw.append('pageerror: ' + str(e)))
+        goto(wp, BASE)
+        wp.fill('#nickInput', '성민')
+        wp.click('#btnLocal'); wp.wait_for_timeout(150)
+        wp.locator('#localCountRow [data-n="2"]').click(); wp.wait_for_timeout(100)
+        wp.click('#localGo'); wp.wait_for_timeout(300)
+
+        def warp_setup(from_tile=24):
+            wp.evaluate("""(from) => { const st = window.AppFacMarble.state();
+                st.players.forEach((p) => { p.pos = 0; p.props = {}; p.cash = 1000; p.jail = 0; });
+                const p0 = st.players[0]; p0.pos = from; p0.props = {};
+                st.turn = 0; st.phase = 'warp'; st.pending = { playerId: p0.id, tile: from };
+                st.lastRoll = null; st.lastWarp = null; st.currentCard = null;
+                window.AppFacMarble.refresh(); }""", from_tile)
+            wp.wait_for_timeout(220)
+
+        warp_setup(24)
+        check('워프: 팝업 모달 없이 보드에서 칸 선택 안내', wp.locator('#decisionRoot .modal-overlay').count() == 0
+              and '보드에서' in wp.locator('#centerM').inner_text(), wp.locator('#centerM').inner_text()[:60].replace('\n', ' '))
+        picks = wp.locator('#tilesLayer [data-tile].warp-pick')
+        check('워프: 이동 가능한 31칸 하이라이트(warp-pick) · 현재 칸 제외', picks.count() == 31 and wp.locator('#tilesLayer [data-tile="24"].warp-pick').count() == 0, picks.count())
+        wp.screenshot(path=str(OUT / 'marble-warp-pick-m.png'))
+        cash_w0 = state(wp)['players'][0]['cash']
+        wp.locator('#tilesLayer [data-tile="25"]').click()
+        wait_until(lambda: state(wp)['phase'] != 'warp' and not wp.evaluate('window.AppFacMarble.anim().busy'), 5.0)
+        stw = state(wp)
+        check('워프 24→25 동성로: 월급 없음(현금 그대로) · 도착 칸 처리', stw['players'][0]['pos'] == 25 and stw['players'][0]['cash'] == cash_w0 and stw['phase'] == 'buy',
+              f"pos={stw['players'][0]['pos']} cash={stw['players'][0]['cash']} phase={stw['phase']}")
+
+        warp_setup(24)
+        cash_w1 = state(wp)['players'][0]['cash']
+        wp.locator('#tilesLayer [data-tile="3"]').click()
+        busy_seen = wait_until(lambda: wp.evaluate('window.AppFacMarble.anim().busy') is True, 1.0, step=0.01)
+        check('워프: 클릭 직후 시계방향 호핑 연출 재생(연출 잠금)', bool(busy_seen))
+        wait_until(lambda: state(wp)['phase'] != 'warp' and not wp.evaluate('window.AppFacMarble.anim().busy'), 6.0)
+        stw2 = state(wp)
+        check('워프 24→3 연남동: 월급날 지나쳐 +₩200만 지급', stw2['players'][0]['pos'] == 3 and stw2['players'][0]['cash'] == cash_w1 + 200,
+              f"pos={stw2['players'][0]['pos']} cash={stw2['players'][0]['cash']}")
+
+        warp_setup(24)
+        wp.locator('#tilesLayer [data-tile="0"]').click()
+        wait_until(lambda: state(wp)['phase'] != 'warp' and not wp.evaluate('window.AppFacMarble.anim().busy'), 6.0)
+        stw3 = state(wp)
+        check('워프 24→0 월급날 도착: +₩200만 지급', stw3['players'][0]['pos'] == 0 and stw3['players'][0]['cash'] == 1200, f"cash={stw3['players'][0]['cash']}")
+        check('워프 연출 콘솔 오류 0', len(errw) == 0, errw[:3])
+        ctxw.close()
 
         # ══════════════════════════════════════════════════════
         # 4) PC 1440×900 (비-fast) — 규칙 요약 칩 · 배지/이동 연출 · 매입 모달 스크린샷

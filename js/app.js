@@ -736,28 +736,30 @@ function tokenHTML(p, isCur, hop) {
   return `<span class="token ${isCur ? 'cur' : ''}${hop ? ' hop' : ''}" style="--tc:${p.color}" title="${esc(p.name)}">${p.avatar}</span>`;
 }
 
-function tilesHTML(state, cur) {
+function tilesHTML(state, cur, pick) {
   const parts = [];
   const hopping = ANIM.busy && ANIM.stage === 'move' && ANIM.pid;
+  const pickable = pick && cur ? (i) => (i !== cur.pos ? ' warp-pick' : '') : () => '';
   for (const t of TILES) {
     const [r, c] = gridPos(t.i);
     const area = `grid-area:${r}/${c}`;
     const here = cur && cur.pos === t.i ? ' here' : '';
+    const wp = pickable(t.i);
     const arrived = ANIM.highlight === t.i ? ' arrived' : '';
     const tokens = state.players.filter((p) => !p.bankrupt && p.pos === t.i).map((p) => tokenHTML(p, cur && p.id === cur.id, hopping && p.id === ANIM.pid)).join('');
     if (t.kind === 'corner') {
-      parts.push(`<div class="tile corner corner-${t.variant}${here}${arrived}" data-tile="${t.i}" style="${area}"><span class="c-emoji">${t.emoji}</span><b class="c-name">${t.name}</b><span class="c-sub">${t.sub}</span>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
+      parts.push(`<div class="tile corner corner-${t.variant}${here}${arrived}${wp}" data-tile="${t.i}" style="${area}"><span class="c-emoji">${t.emoji}</span><b class="c-name">${t.name}</b><span class="c-sub">${t.sub}</span>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
     } else if (t.kind === 'special') {
-      parts.push(`<div class="tile special sp-${t.variant}${here}${arrived}" data-tile="${t.i}" style="${area}"><span class="s-emoji">${t.emoji}</span><b class="s-name">${t.name}</b>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
+      parts.push(`<div class="tile special sp-${t.variant}${here}${arrived}${wp}" data-tile="${t.i}" style="${area}"><span class="s-emoji">${t.emoji}</span><b class="s-name">${t.name}</b>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
     } else if (t.kind === 'card') {
-      parts.push(`<div class="tile special sp-card${here}${arrived}" data-tile="${t.i}" style="${area}"><span class="s-emoji">${t.emoji}</span><b class="s-name">${t.name}</b>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
+      parts.push(`<div class="tile special sp-card${here}${arrived}${wp}" data-tile="${t.i}" style="${area}"><span class="s-emoji">${t.emoji}</span><b class="s-name">${t.name}</b>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
     } else if (t.kind === 'tax') {
-      parts.push(`<div class="tile special sp-tax${here}${arrived}" data-tile="${t.i}" style="${area}"><span class="s-emoji">${t.emoji}</span><b class="s-name">${t.name}</b>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
+      parts.push(`<div class="tile special sp-tax${here}${arrived}${wp}" data-tile="${t.i}" style="${area}"><span class="s-emoji">${t.emoji}</span><b class="s-name">${t.name}</b>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
     } else {
       const owner = tileOwner(state, t.i);
       const g = GROUPS[t.g];
       const popOn = !!(FX.pop && FX.pop.tile === t.i && Date.now() < FX.pop.until);
-      let cls = 'tile prop' + here + arrived + (popOn ? ' pop-build' : '');
+      let cls = 'tile prop' + here + arrived + wp + (popOn ? ' pop-build' : '');
       let style = `${area}; --g:${g.color}`;
       let foot;
       if (owner) {
@@ -864,15 +866,15 @@ function iControl(ctx, cur) { return ctx.online ? (cur && cur.id === ctx.myId) :
 const ANIM = {
   busy: false, seq: 0, stage: '', pid: null, pos: null, turnCount: 0,
   dice: null, rolling: false, settle: false, badge: null, notice: null, highlight: null,
-  timers: [], noticeTimer: null, guard: null, lastRollSeq: 0, lastDoubleKey: '',
+  timers: [], noticeTimer: null, guard: null, lastRollSeq: 0, lastWarpSeq: 0, lastDoubleKey: '',
 };
 // 보드 칸 변화 연출 — 매입·건설 직후 해당 칸이 아래에서 위로 톡 솟아오르는 pop-build
-const FX = { pop: null, popTimer: null, boardMap: null };
+const FX = { pop: null, popTimer: null, boardMap: null, cash: null, logLen: 0, ids: '' };
 
 function timings() {
   return FAST
     ? { roll: 50, tick: 12, badge: 30, step: 10, highlight: 40, aiGap: 30, autoEnd: 40 }
-    : { roll: 850, tick: 80, badge: 750, step: 220, highlight: 600, aiGap: 700, autoEnd: 600 };
+    : { roll: 1100, tick: 90, badge: 950, step: 280, highlight: 800, aiGap: 1000, autoEnd: 850 };
 }
 function animWait(ms) {
   return new Promise((res) => { const id = setTimeout(res, ms); ANIM.timers.push(id); });
@@ -984,7 +986,7 @@ async function playRollAnimation(ctx, roll) {
       clearCenterNotice();
       renderGame();
     }
-  }, FAST ? 1600 : 8000);
+  }, FAST ? 1600 : 10000);
   ANIM.stage = 'roll';
   ANIM.pid = roll.pid;
   ANIM.pos = roll.from;
@@ -1051,6 +1053,45 @@ async function playRollAnimation(ctx, roll) {
   ANIM.busy = false; ANIM.stage = ''; ANIM.pid = null;
   dbg('anim-end token=' + token);
   if (ctx.online) sendActivity(true); // 연출이 끝나 결정 화면이 뜬 시점부터 잠수 5초를 다시 센다
+  renderGame();
+}
+
+// 고속열차 워프 — 보드에서 고른 칸까지 시계방향으로 한 칸씩 경쾌하게 호핑
+async function playWarpAnimation(ctx, w) {
+  const token = ++ANIM.seq;
+  clearAnimTimers();
+  const T = timings();
+  ANIM.busy = true;
+  ANIM.guard = setTimeout(() => {
+    if (ANIM.seq === token && ANIM.busy) {
+      ANIM.busy = false; ANIM.stage = ''; ANIM.pid = null; ANIM.pos = null; ANIM.highlight = null;
+      renderGame();
+    }
+  }, FAST ? 1600 : 10000);
+  ANIM.stage = 'move';
+  ANIM.pid = w.pid;
+  ANIM.pos = w.from;
+  ANIM.highlight = null;
+  playSfx('card');
+  paintGame(ctx);
+  const hop = FAST ? 24 : 100; // 워프는 칸 수가 많아 살짝 경쾌하게
+  let pos = w.from;
+  for (let s = 0; s < w.steps; s++) {
+    pos = (pos + 1) % TILE_COUNT;
+    ANIM.pos = pos;
+    paintGame(ctx);
+    await animWait(hop);
+    if (ANIM.seq !== token) return;
+  }
+  ANIM.stage = 'arrive';
+  ANIM.pos = null;
+  ANIM.highlight = w.to;
+  paintGame(ctx);
+  await animWait(T.highlight);
+  if (ANIM.seq !== token) return;
+  ANIM.highlight = null;
+  ANIM.busy = false; ANIM.stage = ''; ANIM.pid = null;
+  if (ctx.online) sendActivity(true); // 워프 연출이 끝난 뒤부터 잠수 5초를 센다
   renderGame();
 }
 
@@ -1168,7 +1209,9 @@ function openLoanModal() {
 
 // ── 온라인 잠수(AFK) 방지 UI ───────────────────────────────
 function afkCountHTML(state, ctx) {
-  if (!ctx.online || state.status !== 'playing' || !state.afkDeadline) return '';
+  // 주사위를 굴릴 차례(idle)에만 5초 잠수 카운트다운 — 모달(매입·건설·통행료 등)에서 고민할 때는 숨긴다
+  if (!ctx.online || state.status !== 'playing' || state.phase !== 'idle' || !state.afkDeadline) return '';
+  if (ANIM.busy) return ''; // 주사위·이동·워프 연출 중에는 5초 잠수 카운트를 보여 주지 않는다
   const cur = currentPlayer(state);
   if (!cur || cur.isAI || cur.afk) return '';
   const remain = Math.max(0, state.afkDeadline - (Date.now() - S.serverSkew));
@@ -1221,7 +1264,11 @@ function primaryBtnHTML(state, ctx, cur) {
     // 수동 [턴 종료] 버튼 없음 — 0.6초 뒤 자동으로 다음 차례로 넘어간다
     return `<button class="roll-btn auto-end" type="button" disabled><span class="em">⏳</span>다음 차례로 넘어가는 중…</button>`;
   }
-  const txt = { buy: '매입 여부를 골라 주세요', toll: '통행료 정산 중…', warp: '이동할 칸을 골라 주세요', card: '랜덤 카드 확인', debt: '매각·납부 정산 중…' }[state.phase] || '진행 중…';
+  if (state.phase === 'warp') {
+    // 고속열차는 팝업 대신 보드에서 칸을 직접 고른다
+    return `<div class="warp-pick-hint">🚄 이동할 칸을 보드에서 눌러 주세요<span class="wph-sub">월급날을 지나면 +${won(SALARY)}</span></div>`;
+  }
+  const txt = { buy: '매입 여부를 골라 주세요', toll: '통행료 정산 중…', card: '랜덤 카드 확인', debt: '매각·납부 정산 중…' }[state.phase] || '진행 중…';
   return `<button class="roll-btn" type="button" disabled><span class="em">⏳</span>${txt}</button>`;
 }
 
@@ -1276,7 +1323,7 @@ function playersMHTML(state, ctx) {
     if (p.afk && !p.isAI && !p.bankrupt) badges += '<span class="pbadge afk">🤖 대행</span>';
     if (p.jail > 0 && !p.bankrupt) badges += `<span class="pbadge jail">🌙 ${p.jail}</span>`;
     const loanChip = p.loan > 0 && !p.bankrupt ? `<span class="ploan">🏦 대출 ${p.loanTurns}턴 남음</span>` : '';
-    return `<div class="pcard ${isCur ? 'cur' : ''} ${p.bankrupt ? 'out' : ''}" style="--pc:${p.color}">
+    return `<div class="pcard ${isCur ? 'cur' : ''} ${p.bankrupt ? 'out' : ''}" data-pid="${p.id}" style="--pc:${p.color}">
       <div class="pava">${p.avatar}</div>
       <div class="pinfo">
         <div class="pname">${esc(p.name)} ${badges}<span class="pprops">상권 ${propCount(p)}곳</span></div>
@@ -1301,7 +1348,7 @@ function playersPCHTML(state, ctx) {
     if (p.jail > 0 && !p.bankrupt) badges += `<span class="badge-jail">🌙 ${p.jail}턴</span>`;
     if (p.loan > 0 && !p.bankrupt) badges += `<span class="badge-loan">🏦 대출 ${won(p.loan)} · ${p.loanTurns}턴</span>`;
     const pct = Math.max(4, Math.round((totalAssets(state, p) / maxAssets) * 100));
-    return `<div class="pl-row ${isCur ? 'me' : ''} ${p.bankrupt ? 'out' : ''}" style="--pc:${p.color}">
+    return `<div class="pl-row ${isCur ? 'me' : ''} ${p.bankrupt ? 'out' : ''}" data-pid="${p.id}" style="--pc:${p.color}">
       <span class="pl-rank r${idx + 1 <= 2 ? idx + 1 : ''}">${idx + 1}</span>
       <div class="pl-ava">${p.avatar}</div>
       <div class="pl-main">
@@ -1400,7 +1447,6 @@ function renderDecision(ctx) {
   if (kind === 'result') html = resultModalHTML(state, ctx);
   else if (kind === 'buy') html = buyModalHTML(state, cur);
   else if (kind === 'toll') html = tollModalHTML(state, cur);
-  else if (kind === 'warp') html = warpModalHTML(state, cur);
   else if (kind === 'card') html = cardModalHTML(state);
   else if (kind === 'debt') html = debtModalHTML(state, cur);
   else if (kind === 'build') html = buildModalHTML(state, cur);
@@ -1419,7 +1465,7 @@ function decisionKind(state, ctx) {
   if (cur.isAI) return null; // AI 차례에는 결정 모달을 띄우지 않는다
   if (cur.afk) return null;  // AI 대행 중인 사람에게도 모달 대신 중앙 '🤖 AI 대행 중' + 복귀 버튼만
   if (!iControl(ctx, cur)) return null;
-  if (state.phase === 'buy' || state.phase === 'toll' || state.phase === 'warp' || state.phase === 'card' || state.phase === 'debt' || state.phase === 'build') return state.phase;
+  if (state.phase === 'buy' || state.phase === 'toll' || state.phase === 'card' || state.phase === 'debt' || state.phase === 'build') return state.phase;
   return null;
 }
 
@@ -1489,31 +1535,6 @@ function tollModalHTML(state, cur) {
       ${skipBtns}
       <button class="m-btn primary" type="button" data-act="pay_toll">통행료 납부 ${won(toll)}</button>
     </div>
-  </div></div>`;
-}
-
-function warpModalHTML(state, cur) {
-  const btns = TILES.filter((t) => t.i !== cur.pos).map((t) => {
-    let sub = '', cls = '', dot = '';
-    if (t.kind === 'prop') {
-      dot = `<i style="background:${GROUPS[t.g].color}"></i>`;
-      const owner = tileOwner(state, t.i);
-      if (owner) {
-        const lv = owner.props[t.i];
-        sub = owner.id === cur.id ? `${lvShort(lv)} 내 상권` : `${owner.avatar} ${lvShort(lv)}`;
-        cls = owner.id === cur.id ? 'mine' : 'foe';
-      } else { sub = `매입 ${won(costOf(t.i, 0))}`; }
-    } else if (t.kind === 'corner') {
-      sub = t.variant === 'start' ? `월급 ${won(SALARY)}` : t.variant === 'dinner' ? `적립 ${won(state.dinnerPot)}` : t.variant === 'overtime' ? '3턴 휴식' : '워프';
-    } else if (t.kind === 'card') sub = '카드 뽑기';
-    else if (t.kind === 'tax') sub = '현금의 10%';
-    return `<button class="warp-btn ${cls}" type="button" data-act="warp" data-tile="${t.i}"><span class="wb-top">${dot}${t.kind === 'corner' || t.kind === 'card' || t.kind === 'tax' ? t.emoji + ' ' : ''}${t.name}</span><span class="wb-sub">${sub}</span></button>`;
-  }).join('');
-  return `<div class="modal-overlay"><div class="modal wide">
-    <div class="m-top"><span class="m-kicker">🚄 고속열차</span></div>
-    <div class="m-title">이동할 칸 선택</div>
-    <div class="chip-row"><span class="mini-chip">도착 칸 효과 적용</span><span class="mini-chip">월급날 선택 시 월급 없음</span></div>
-    <div class="warp-grid">${btns}</div>
   </div></div>`;
 }
 
@@ -1651,9 +1672,7 @@ function propertyModalHTML(state, ctx, idx) {
       ? `<div class="amt-card"><span>자산 가치</span><b>${won(valueOf(idx, lv))}</b></div><div class="amt-card"><span>통행료</span><b>${won(tollOf(idx, lv, mono))}</b></div>${lv < 3 ? `<div class="amt-card"><span>${lv + 1}단계 ${LEVEL_NAMES[lv + 1]}</span><b>${won(costOf(idx, lv + 1))}</b></div>` : ''}`
       : `<div class="amt-card"><span>땅 매입가</span><b>${won(costOf(idx, 0))}</b></div><div class="amt-card"><span>땅 통행료</span><b>${won(tollOf(idx, 0, false))}</b></div><div class="amt-card"><span>독점 통행료</span><b>${won(tollOf(idx, 0, true))}</b></div>`}</div>`;
     if (hasOwner && mine && cur && !cur.isAI && owner.id === cur.id && !cur.bankrupt && state.phase === 'idle' && state.status === 'playing') {
-      const cost = lv < 3 ? costOf(idx, lv + 1) : 0;
       body += `<div class="m-actions">
-        ${lv < 3 ? `<button class="m-btn yellow" type="button" data-property-build="${idx}" ${cur.cash >= cost ? '' : 'disabled'}>🏗️ ${lv + 1}단계 ${LEVEL_NAMES[lv + 1]} ${won(cost)}</button>` : ''}
         ${lv >= 1 ? `<button class="m-btn ghost" type="button" data-property-sell-building="${idx}">🏗️ 건물만 매각 +${won(sellBuildingValue(idx, lv))}</button>` : ''}
         <button class="m-btn ghost" type="button" data-property-sell="${idx}">🏷️ ${lv === 0 ? '땅 매각' : '상권 전체 매각'} +${won(sellValue(idx, lv))}</button>
       </div>`;
@@ -1740,6 +1759,166 @@ function trackBoardPop(state) {
   FX.boardMap = map;
 }
 
+// ── 돈 흐름 연출 ─────────────────────────────────────
+// 현금 변화(이전 → 다음)를 감지해 플레이어 카드에 ±금액을 띄우고, 로그에서 사유·칸 이름을 뽑아
+// ‘누가 → 누구에게’ 배너와 카드 사이 💸 칩 비행을 보여 준다. (로컬·온라인·사람·AI 동일)
+const MONEY_REASON = [
+  [/통행료/, '통행료'],
+  [/월급/, '월급'],
+  [/세금/, '세금'],
+  [/회식비/, '회식비'],
+  [/건설/, '건설'],
+  [/매입/, '땅 매입'],
+  [/매각/, '매각'],
+  [/상환/, '대출 상환'],
+  [/대출/, '은행 대출'],
+  [/파산/, '파산'],
+  [/면제권|할인권|랜덤 카드/, '랜덤 카드'],
+];
+function moneyReasonOf(logs, amt) {
+  const hit = logs.filter((l) => l && l.amt !== null && l.amt !== undefined && Math.abs(Math.abs(l.amt) - amt) < 1);
+  const l = hit.length ? hit[hit.length - 1] : logs[logs.length - 1];
+  if (!l) return { label: '', place: '' };
+  const text = String(l.text || '');
+  let label = '';
+  for (const [re, name] of MONEY_REASON) { if (re.test(text)) { label = name; break; } }
+  const paren = text.match(/\(([^)]+)\)/);
+  return { label, place: paren ? paren[1] : '' };
+}
+function trackMoneyFlow(state) {
+  const now = {};
+  for (const p of state.players || []) now[p.id] = p.cash || 0;
+  const prev = FX.cash;
+  const logLenNow = (state.log || []).length;
+  // 새 판(참가자 교체·로그 리셋)이면 이전 현금 기록을 버리고 기준만 잡는다
+  const ids = (state.players || []).map((p) => p.id).join(',');
+  if (!prev || state.status !== 'playing' || FX.ids !== ids || logLenNow < FX.logLen) {
+    FX.cash = now; FX.logLen = logLenNow; FX.ids = ids; return;
+  }
+  FX.cash = now;
+  const logs = (state.log || []).slice(FX.logLen);
+  FX.logLen = logLenNow;
+  const dec = [], inc = [];
+  for (const p of state.players) {
+    const d = (now[p.id] || 0) - (prev[p.id] || 0);
+    if (d < 0) dec.push({ p, amt: -d });
+    else if (d > 0) inc.push({ p, amt: d });
+  }
+  if (!dec.length && !inc.length) return;
+  const flows = [];
+  for (const d of dec) {
+    const i = inc.findIndex((x) => x && x.amt === d.amt);
+    if (i >= 0) { flows.push({ from: d.p, to: inc[i].p, amt: d.amt }); inc[i] = null; }
+    else flows.push({ from: d.p, to: null, amt: d.amt });
+  }
+  for (const x of inc) if (x) flows.push({ from: null, to: x.p, amt: x.amt });
+  flows.sort((a, b) => b.amt - a.amt);
+  for (const f of flows) Object.assign(f, moneyReasonOf(logs, f.amt));
+  playMoneyFx(state, flows);
+}
+function moneyLayer() {
+  let el = document.getElementById('fxMoney');
+  if (!el) { el = document.createElement('div'); el.id = 'fxMoney'; el.setAttribute('aria-hidden', 'true'); document.body.appendChild(el); }
+  return el;
+}
+function cardElOf(pid) {
+  for (const el of document.querySelectorAll(`[data-pid="${pid}"]`)) {
+    const r = el.getBoundingClientRect();
+    if (r.width && r.height) return el;
+  }
+  return null;
+}
+function rectCenter(el) { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
+function moneyFloat(el, amt, plus, dur) {
+  if (!el) return;
+  const layer = moneyLayer();
+  const r = el.getBoundingClientRect();
+  const d = document.createElement('div');
+  d.className = 'money-float ' + (plus ? 'plus' : 'minus');
+  d.textContent = (plus ? '+' : '-') + won(Math.abs(amt));
+  d.style.left = (r.left + r.width / 2) + 'px';
+  d.style.top = (r.top + 4) + 'px';
+  layer.appendChild(d);
+  if (d.animate) {
+    const a = d.animate([
+      { transform: 'translate(-50%, 0) scale(.82)', opacity: 0 },
+      { transform: 'translate(-50%, -10px) scale(1.06)', opacity: 1, offset: 0.18 },
+      { transform: 'translate(-50%, -34px) scale(1)', opacity: 0 },
+    ], { duration: dur, easing: 'ease-out', fill: 'both' });
+    a.onfinish = () => d.remove();
+  }
+  setTimeout(() => d.remove(), dur + 400);
+}
+function flyMoneyChips(a, b, n, dur) {
+  const layer = moneyLayer();
+  const cx = (a.x + b.x) / 2 + (b.y - a.y) * 0.18;
+  const cy = Math.min(a.y, b.y) - Math.max(36, Math.abs(b.x - a.x) * 0.16);
+  for (let i = 0; i < n; i++) {
+    const chip = document.createElement('div');
+    chip.className = 'money-chip';
+    chip.textContent = i % 2 ? '🪙' : '💸';
+    layer.appendChild(chip);
+    const frames = [];
+    for (let t = 0; t <= 1.0001; t += 0.125) {
+      const x = (1 - t) * (1 - t) * a.x + 2 * (1 - t) * t * cx + t * t * b.x;
+      const y = (1 - t) * (1 - t) * a.y + 2 * (1 - t) * t * cy + t * t * b.y;
+      frames.push({ transform: `translate(${x - 9}px, ${y - 9}px) scale(${1 - 0.2 * t})`, opacity: t < 0.08 ? 0 : (t > 0.92 ? 0.25 : 1) });
+    }
+    if (chip.animate) {
+      const anim = chip.animate(frames, { duration: dur, delay: i * dur * 0.08, easing: 'cubic-bezier(.3,.1,.4,1)', fill: 'both' });
+      anim.onfinish = () => chip.remove();
+    }
+    setTimeout(() => chip.remove(), dur + 800);
+  }
+}
+function moneyBanner(f, center, dur) {
+  const layer = moneyLayer();
+  const who = (p) => p ? `<span class="mb-who">${p.avatar} ${esc(p.name)}</span>` : '<span class="mb-who">🏦 은행</span>';
+  const desc = [f.place, f.label].filter(Boolean).join(' ');
+  const el = document.createElement('div');
+  el.className = 'money-banner';
+  el.innerHTML = `${who(f.from)}<span class="mb-arrow">→</span>${who(f.to)}`
+    + `<span class="mb-sep">·</span><span class="mb-desc">${esc(desc || '자금 이동')}</span>`
+    + `<b class="mb-amt ${f.to ? 'in' : 'out'}">${won(f.amt)}</b>`;
+  el.style.left = center.x + 'px';
+  el.style.top = center.y + 'px';
+  layer.appendChild(el);
+  if (el.animate) {
+    const a = el.animate([
+      { transform: 'translate(-50%, -50%) scale(.86)', opacity: 0 },
+      { transform: 'translate(-50%, -58%) scale(1)', opacity: 1, offset: 0.16 },
+      { transform: 'translate(-50%, -62%) scale(1)', opacity: 1, offset: 0.8 },
+      { transform: 'translate(-50%, -74%) scale(.98)', opacity: 0 },
+    ], { duration: dur * 2.2, easing: 'ease-out', fill: 'both' });
+    a.onfinish = () => el.remove();
+  }
+  setTimeout(() => el.remove(), dur * 2.2 + 500);
+}
+function playMoneyFx(state, flows) {
+  if (!flows.length) return;
+  const dur = FAST ? 260 : 950;
+  const board = document.getElementById('board');
+  const br = board ? board.getBoundingClientRect() : null;
+  const center = br && br.width
+    ? { x: br.left + br.width / 2, y: br.top + br.height * 0.46 }
+    : { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+  for (const f of flows) {
+    if (f.from) moneyFloat(cardElOf(f.from.id), -f.amt, false, dur);
+    if (f.to) moneyFloat(cardElOf(f.to.id), f.amt, true, dur);
+  }
+  flows.slice(0, 3).forEach((f, i) => {
+    const fromEl = f.from ? cardElOf(f.from.id) : null;
+    const toEl = f.to ? cardElOf(f.to.id) : null;
+    const a = fromEl ? rectCenter(fromEl) : center;
+    const b = toEl ? rectCenter(toEl) : center;
+    setTimeout(() => {
+      if (S.view !== 'game') return;
+      flyMoneyChips(a, b, FAST ? 2 : 4, dur);
+      moneyBanner(f, center, dur);
+    }, i * (FAST ? 90 : 380));
+  });
+}
+
 // ── 메인 렌더 ────────────────────────────────────────────
 // paintGame — 현재 상태(+연출 프레임)를 그린다. 모달·후속 스케줄은 renderGame 이 담당.
 function paintGame(ctx) {
@@ -1756,7 +1935,8 @@ function paintGame(ctx) {
   $('#gTurn').textContent = turnBadgeText(state);
   $('#gCount').textContent = online ? `${room.players.length}/${MAX_PLAYERS}명` : `${state.players.length}명`;
 
-  $('#tilesLayer').innerHTML = tilesHTML(state, cur);
+  const warpPick = state.phase === 'warp' && cur && !cur.isAI && !cur.afk && state.status === 'playing' && iControl(ctx, cur);
+  $('#tilesLayer').innerHTML = tilesHTML(state, cur, warpPick);
   $('#centerM').innerHTML = centerMHTML(state, ctx);
   $('#centerP').innerHTML = centerPCHTML(state, ctx);
   $('#playersM').innerHTML = playersMHTML(state, ctx);
@@ -1785,9 +1965,15 @@ function renderGame() {
   dbg('rg busy=' + ANIM.busy, 'seq=' + (st.lastRoll && st.lastRoll.seq), 'last=' + ANIM.lastRollSeq, 'ph=' + st.phase, 'turn=' + st.turn, 'tc=' + st.turnCount);
   if (ANIM.busy) return; // 연출이 끝나면 renderGame 이 다시 불린다
   trackBoardPop(st);
+  trackMoneyFlow(st);
   if (st.status === 'playing' && st.lastRoll && st.lastRoll.seq !== ANIM.lastRollSeq) {
     ANIM.lastRollSeq = st.lastRoll.seq;
     playRollAnimation(ctx, st.lastRoll);
+    return;
+  }
+  if (st.status === 'playing' && st.lastWarp && st.lastWarp.seq !== ANIM.lastWarpSeq) {
+    ANIM.lastWarpSeq = st.lastWarp.seq;
+    playWarpAnimation(ctx, st.lastWarp);
     return;
   }
   paintGame(ctx);
@@ -2008,7 +2194,13 @@ function bindEvents() {
   // 보드 칸 클릭 → 칸 정보
   $('#board').addEventListener('click', (e) => {
     const tile = e.target.closest('[data-tile]'); if (!tile) return;
-    openPropertyModal(Number(tile.dataset.tile));
+    const idx = Number(tile.dataset.tile);
+    const ctx = activeGame();
+    if (ctx && !ANIM.busy && ctx.state.phase === 'warp') {
+      const cur = currentPlayer(ctx.state);
+      if (cur && !cur.isAI && !cur.afk && iControl(ctx, cur) && idx !== cur.pos) { act({ type: 'warp', tile: idx }); return; }
+    }
+    openPropertyModal(idx);
   });
 
   // 채팅 (PC)
@@ -2053,13 +2245,6 @@ function bindEvents() {
       return;
     }
     // 칸 상세 모달의 건설/매각
-    const pb = e.target.closest('[data-property-build]');
-    if (pb) {
-      const idx = Number(pb.dataset.propertyBuild);
-      closeModal();
-      act({ type: 'build', tile: idx });
-      return;
-    }
     const psb = e.target.closest('[data-property-sell-building]');
     if (psb) {
       const idx = Number(psb.dataset.propertySellBuilding);
@@ -2221,12 +2406,13 @@ function init() {
 }
 
 window.AppFacMarble = {
-  version: '1.2.0',
+  version: '1.3.0',
   state: () => { const c = activeGame(); return c ? c.state : null; },
   profile: () => S.profile,
   api: API,
   anim: () => ({ busy: ANIM.busy, stage: ANIM.stage, rolling: ANIM.rolling, highlight: ANIM.highlight, notice: ANIM.notice, badge: ANIM.badge, pop: FX.pop }),
   refresh: () => { renderGame(); },
+  setBusy: (v) => { ANIM.busy = !!v; const c = activeGame(); if (ANIM.busy && c) paintGame(c); else renderGame(); }, // 검증용 — 연출 잠금 상태를 흉내 낸다
 };
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

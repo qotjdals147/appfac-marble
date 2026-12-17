@@ -163,8 +163,8 @@ def drive_turn(page, pass_buy=False, max_iter=70):
                 page.locator('#decisionRoot [data-act="pay_toll"]').first.click()
             wait_state(page, lambda s: moved(s) or s['phase'] != 'toll', 8)
         elif ph == 'warp':
-            need(page, '#decisionRoot .warp-btn')
-            page.locator('#decisionRoot .warp-btn').first.click()
+            need(page, '#tilesLayer [data-tile].warp-pick', 8)
+            page.locator('#tilesLayer [data-tile].warp-pick').first.click()
             wait_state(page, lambda s: moved(s) or s['phase'] != 'warp', 8)
         elif ph == 'card':
             need(page, '#decisionRoot [data-act="card_ok"]')
@@ -215,8 +215,13 @@ def main():
         check('라이브 API 주소', M.evaluate('window.AppFacMarble.api') == API, M.evaluate('window.AppFacMarble.api'))
         src_js = M.evaluate("fetch('/js/app.js', {cache: 'no-store'}).then(r => r.text())")
         src_css = M.evaluate("fetch('/css/app.css', {cache: 'no-store'}).then(r => r.text())")
-        check('라이브 app.js: 여유 템포(주사위 850·배지 750·한 칸 220·도착 600ms · 가드 8초)',
-              all(k in src_js for k in ('roll: 850', 'badge: 750', 'step: 220', 'highlight: 600', 'FAST ? 1600 : 8000')))
+        check('라이브 app.js: 여유 템포(주사위 1.1초·배지 0.95초·한 칸 280·도착 800ms · 가드 10초)',
+              all(k in src_js for k in ('roll: 1100', 'badge: 950', 'step: 280', 'highlight: 800', 'autoEnd: 850', 'FAST ? 1600 : 10000')))
+        check('라이브 app.js: 돈 흐름 연출(±금액 플로팅 · 💸 칩 · 누가→누구 배너) 존재',
+              all(k in src_js for k in ('trackMoneyFlow', 'money-float', 'money-chip', 'money-banner', 'flyMoneyChips')))
+        check('라이브 app.js+css: 고속열차는 팝업 대신 보드 칸 직접 클릭(warp-pick)', 'warpModalHTML' not in src_js and 'warp-pick' in src_js and 'warp-pick' in src_css and '보드에서 눌러' in src_js)
+        check('라이브 app.js: AFK 는 주사위 대기(idle)에서만 · 연출 중 배지 숨김',
+              "state.phase !== 'idle' || !state.afkDeadline" in src_js and 'if (ANIM.busy) return ''; // 주사위·이동·워프 연출 중에는' in src_js)
         check('라이브 app.js: 더블 알림 초기화(clearCenterNotice) 적용', 'function clearCenterNotice' in src_js and 'clearCenterNotice(); // 직전 더블 알림' in src_js)
         check('라이브 app.js: 수동 턴 종료 제거·무조건 자동 넘김 + 매입·건설 pop-build 연출', 'endActionAvailable' not in src_js and 'function trackBoardPop' in src_js and 'pop-build' in src_js and 'autoEnd: 600' in src_js)
         check('라이브 css: pop-build 키프레임', 'popBuild' in src_css)

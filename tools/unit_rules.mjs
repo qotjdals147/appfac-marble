@@ -159,6 +159,47 @@ function newGame2() {
   ok('toll: 대출 후 통행료 납부 가능', applyAction(st3, 'p2', { type: 'pay_toll' }).ok && st3.players[1].cash === 5 + 300 - tollOf(1, 0, false), `cash=${st3.players[1].cash}`);
 }
 
+// ── 3c) 고속열차 워프 — 시계방향 이동 · 월급날 통과/도착 월급 ──
+{
+  function warpState(from, cash = 1000) {
+    const st = newGame2();
+    st.players[0].pos = from; st.players[0].cash = cash; st.players[0].props = {};
+    st.turn = 0; st.phase = 'warp'; st.pending = { playerId: 'p1', tile: from };
+    return st;
+  }
+  {
+    const st = warpState(24); // 고속열차 → 25 동성로 (전진: 월급 없음)
+    const r = applyAction(st, 'p1', { type: 'warp', tile: 25 });
+    ok('워프 24→25 동성로: 월급 없음 · 도착 처리', r.ok && st.players[0].pos === 25 && st.players[0].cash === 1000 && st.phase === 'buy',
+      `pos=${st.players[0].pos} cash=${st.players[0].cash} phase=${st.phase}`);
+    ok('워프 연출 기록(lastWarp) — from 24 · to 25 · steps 1', st.lastWarp && st.lastWarp.from === 24 && st.lastWarp.to === 25 && st.lastWarp.steps === 1,
+      JSON.stringify(st.lastWarp));
+  }
+  {
+    const st = warpState(24); // 24 → 3 연남동 (월급날을 지나침)
+    const r = applyAction(st, 'p1', { type: 'warp', tile: 3 });
+    ok('워프 24→3 연남동: 월급날 통과 +₩200만', r.ok && st.players[0].pos === 3 && st.players[0].cash === 1200,
+      `pos=${st.players[0].pos} cash=${st.players[0].cash}`);
+    ok('워프 통과 로그', st.log.some((l) => l.text.includes('월급날 통과')), st.log.slice(-3).map((l) => l.text).join(' | '));
+  }
+  {
+    const st = warpState(10); // 10 → 5 (한 바퀴 돌아 월급날 통과)
+    const r = applyAction(st, 'p1', { type: 'warp', tile: 5 });
+    ok('워프 10→5: 월급 +₩200만 · steps 27', r.ok && st.players[0].cash === 1200 && st.lastWarp.steps === 27,
+      `cash=${st.players[0].cash} steps=${st.lastWarp.steps}`);
+  }
+  {
+    const st = warpState(24); // 24 → 0 월급날 도착
+    const r = applyAction(st, 'p1', { type: 'warp', tile: 0 });
+    ok('워프 24→0 월급날 도착: 월급 +₩200만', r.ok && st.players[0].pos === 0 && st.players[0].cash === 1200 && st.phase === 'end',
+      `cash=${st.players[0].cash} phase=${st.phase}`);
+  }
+  {
+    const st = warpState(24);
+    ok('워프: 같은 칸·범위 밖 거부', !applyAction(st, 'p1', { type: 'warp', tile: 24 }).ok && !applyAction(st, 'p1', { type: 'warp', tile: 32 }).ok);
+  }
+}
+
 // ── 4) 은행 대출 (1판 1회 · 3턴 내 상환 · 기한 도래 자동 상환/debt) ──
 {
   const st = newGame2();
@@ -283,6 +324,70 @@ function newGame2() {
   ok('대출 금액 1,000만 초과 거부', !applyAction(st2, 'p1', { type: 'loan_take', amount: 1200 }).ok);
   ok('대출 금액 문자열 숫자 허용 (85 → ₩85만)', applyAction(st2, 'p1', { type: 'loan_take', amount: '85' }).ok && st2.players[0].loan === 85 && st2.players[0].cash === 1085,
     `loan=${st2.players[0].loan} cash=${st2.players[0].cash}`);
+}
+
+// ── 7b) AI 턴 종료(phase 'end') 원격 연속 건설 금지 · 건설은 재도착(build)에서만 ──
+{
+  const st = createGame('classic', [{ id: 'p1', name: 'A' }, { id: 'ai-1', name: 'AI', isAI: true, aiType: 'aggressive' }]);
+  const ai = st.players[1];
+  st.turn = 1;
+  ai.cash = 1000;
+  // 빈 땅(3번 연남동) 첫 도착 → 0단계 땅만 매입
+  st.phase = 'buy'; st.pending = { playerId: 'ai-1', tile: 3, cost: costOf(3, 0) };
+  ok('AI 빈 땅 매입 → 0단계', applyAction(st, 'ai-1', { type: 'buy' }).ok && ai.props[3] === 0, `props=${JSON.stringify(ai.props)}`);
+  // 매입 직후(phase end)부터 AI 는 건설하지 않고 턴을 넘긴다
+  let a = aiChooseAction(st, ai);
+  ok('AI phase end → end_turn (원격 건설 없음)', st.phase === 'end' && a && a.type === 'end_turn', `${st.phase} ${JSON.stringify(a)}`);
+  for (let i = 0; i < 6; i++) {
+    const act = aiChooseAction(st, ai);
+    if (!act || act.type === 'end_turn') break;
+    applyAction(st, ai.id, act);
+  }
+  ok('AI 매입 땅은 턴 종료 후에도 0단계 (3단계 치트 없음)', ai.props[3] === 0, `lv=${ai.props[3]}`);
+}
+{
+  // 사람도 idle·end 에서는 건설할 수 없다 — 오직 내 땅 재도착(phase build)
+  const st = newGame2();
+  const p = st.players[0];
+  p.props = { 3: 0 }; p.cash = 1000;
+  st.phase = 'idle';
+  ok('사람 phase idle 자유 건설 거부', !applyAction(st, 'p1', { type: 'build', tile: 3 }).ok && p.props[3] === 0);
+  ok('사람 phase idle build_to 거부', !applyAction(st, 'p1', { type: 'build_to', tile: 3, level: 2 }).ok && p.props[3] === 0);
+  st.phase = 'end';
+  ok('사람 phase end 자유 건설 거부', !applyAction(st, 'p1', { type: 'build', tile: 3 }).ok && p.props[3] === 0);
+  st.phase = 'build'; st.pending = { playerId: 'p1', tile: 3, level: 0, cost: costOf(3, 1) };
+  ok('사람 재도착(phase build) 건설은 허용', applyAction(st, 'p1', { type: 'build' }).ok && p.props[3] === 1, `lv=${p.props[3]}`);
+}
+{
+  // AI 풀게임 시뮬. — 건설(단계 상승)은 반드시 그 칸에 서 있을 때만 일어난다
+  const st = createGame('speed15', [
+    { id: 'a1', name: 'AI1', isAI: true, aiType: 'aggressive' },
+    { id: 'a2', name: 'AI2', isAI: true, aiType: 'balanced' },
+    { id: 'a3', name: 'AI3', isAI: true, aiType: 'collector' },
+    { id: 'a4', name: 'AI4', isAI: true, aiType: 'balanced' },
+  ]);
+  let guard = 0, illegal = 0, builds = 0;
+  while (st.status === 'playing' && guard++ < 4000) {
+    const cur = st.players[st.turn];
+    const before = { ...cur.props };
+    const act = aiChooseAction(st, cur);
+    if (!act) break;
+    if (act.type === 'build' || act.type === 'build_to') {
+      if (st.phase !== 'build' || cur.pos !== st.pending.tile) illegal++;
+    }
+    const r = applyAction(st, cur.id, act);
+    if (!r.ok) {
+      // 진행 불가 상태면 턴만 넘겨 시뮬을 이어 간다
+      if (!applyAction(st, cur.id, { type: 'end_turn' }).ok && !applyAction(st, cur.id, { type: 'roll' }).ok) break;
+    }
+    for (const k of Object.keys(cur.props)) {
+      if ((before[k] === undefined ? -1 : before[k]) < cur.props[k]) {
+        builds++;
+        if (cur.pos !== Number(k)) illegal++;
+      }
+    }
+  }
+  ok('AI 풀게임: 건설은 내 땅 재도착에서만 (원격 건설 0건)', illegal === 0, `builds=${builds} guard=${guard} status=${st.status}`);
 }
 
 // ── 8) 온라인 잠수(AFK): afk 플레이어에게 AI 판단 적용 · markAfk 로그 ──

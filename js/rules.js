@@ -237,6 +237,8 @@ export function createGame(mode, players) {
     dice: null,
     rollSeq: 0,
     lastRoll: null,
+    lastWarp: null,
+    warpSeq: 0,
     afkDeadline: null,   // 온라인: 사람 차례 잠수 카운트다운 마감 시각(ms). 로컬·AI전은 null
     lastDouble: false,
     doublesStreak: 0,
@@ -748,9 +750,18 @@ export function applyAction(state, actorId, action) {
       if (phase !== 'warp' || !state.pending || state.pending.playerId !== p.id) return fail('지금은 이동할 수 없습니다');
       const tile = Number(action.tile);
       if (!Number.isInteger(tile) || tile < 0 || tile >= TILE_COUNT || tile === p.pos) return fail('이동할 수 없는 칸입니다');
+      const from = p.pos;
+      const stepsW = (tile - from + TILE_COUNT) % TILE_COUNT;
       p.pos = tile;
+      state.warpSeq = (state.warpSeq | 0) + 1;
+      // 시계방향으로 한 칸씩 이동하는 연출용 기록 (브라우저가 1칸씩 호핑)
+      state.lastWarp = { seq: state.warpSeq, pid: p.id, from, to: tile, steps: stepsW, turnCount: state.turnCount };
       addLog(state, '🚄', p.name, `고속열차 워프 → ${TILES[tile].name}`);
-      if (tile === 0) { p.cash += SALARY; addLog(state, '💰', p.name, '월급날 도착 — 월급 지급', SALARY); }
+      // 시계방향으로 0번 월급날을 도착하거나 지나치는 경우 반드시 월급 지급 (24 → 25 같은 전진은 제외)
+      if (tile === 0 || tile < from) {
+        p.cash += SALARY;
+        addLog(state, '💰', p.name, tile === 0 ? '월급날 도착 — 월급 지급' : '월급날 통과 — 월급 지급', SALARY);
+      }
       resolveLanding(state, p);
       return done();
     }
@@ -762,10 +773,9 @@ export function applyAction(state, actorId, action) {
     }
 
     case 'build': {
-      // phase 'build' = 내 땅 재도착 건설 모달(한 단계 올리고 마침) / idle·end = 자유 건설
-      if (phase !== 'idle' && phase !== 'end' && phase !== 'build') return fail('지금은 건설할 수 없습니다');
-      const tile = phase === 'build' && state.pending ? state.pending.tile : Number(action.tile);
-      if (phase === 'build' && (!state.pending || state.pending.playerId !== p.id)) return fail('지금은 건설할 수 없습니다');
+      // 정통 부루마불 — 내 땅·상권에 '다시 도착'한 phase 'build' 에서만 건설할 수 있다 (사람·AI 동일)
+      if (phase !== 'build' || !state.pending || state.pending.playerId !== p.id) return fail('지금은 건설할 수 없습니다');
+      const tile = state.pending.tile;
       if (!ownsTile(p, tile)) return fail('내 상권이 아닙니다');
       const lv = p.props[tile];
       if (lv >= 3) return fail('이미 3단계입니다');
@@ -774,15 +784,14 @@ export function applyAction(state, actorId, action) {
       p.cash -= cost;
       p.props[tile] = lv + 1;
       addLog(state, '🏗️', p.name, `${TILES[tile].name} ${LEVEL_NAMES[lv + 1]} 건설`, -cost);
-      if (phase === 'build') afterResolve(state);
+      afterResolve(state);
       return done();
     }
 
     case 'build_to': {
-      // 원하는 단계까지 한 번에 건설 (phase 'build' 모달에서 2·3단계 선택)
-      if (phase !== 'idle' && phase !== 'end' && phase !== 'build') return fail('지금은 건설할 수 없습니다');
-      const tile = phase === 'build' && state.pending && action.tile == null ? state.pending.tile : Number(action.tile);
-      if (phase === 'build' && (!state.pending || state.pending.playerId !== p.id)) return fail('지금은 건설할 수 없습니다');
+      // 원하는 단계까지 한 번에 건설 (phase 'build' 재도착 모달에서 2·3단계 선택)
+      if (phase !== 'build' || !state.pending || state.pending.playerId !== p.id) return fail('지금은 건설할 수 없습니다');
+      const tile = state.pending.tile;
       if (!ownsTile(p, tile)) return fail('내 상권이 아닙니다');
       const lv = p.props[tile];
       const target = Number(action.level);
@@ -793,7 +802,7 @@ export function applyAction(state, actorId, action) {
       p.cash -= cost;
       p.props[tile] = target;
       addLog(state, '🏗️', p.name, `${TILES[tile].name} ${LEVEL_NAMES[target]}까지 건설`, -cost);
-      if (phase === 'build') afterResolve(state);
+      afterResolve(state);
       return done();
     }
 
@@ -1025,20 +1034,9 @@ export function aiChooseAction(state, player) {
     if (cheap.length) return { type: 'sell', tile: cheap[0] };
     return { type: 'bankrupt' };
   }
-  if (phase === 'end') {
-    // 남는 현금으로 건설 (그룹 독점·고단계 우선)
-    const owned = Object.keys(player.props).map(Number).filter((i) => player.props[i] < 3);
-    let pick = null, pickScore = -1;
-    for (const tile of owned) {
-      const lv = player.props[tile];
-      const cost = costOf(tile, lv + 1);
-      if (player.cash - cost < cfg.reserve * cfg.build) continue;
-      let score = (lv + 1) * 10 + (ownsGroup(state, player, TILES[tile].g) ? 50 : 0) + TILES[tile].price / 100;
-      if (score > pickScore) { pickScore = score; pick = tile; }
-    }
-    if (pick !== null) return { type: 'build', tile: pick };
-    return { type: 'end_turn' };
-  }
+  // phase 'end' — 사람과 똑같이 아무것도 더 하지 않고 턴을 넘긴다
+  // (예전에는 남는 현금으로 소유 상권에 원격 건설을 연달아 해 AI 만 3단계까지 치솟는 치트가 있었다)
+  if (phase === 'end') return { type: 'end_turn' };
   return null;
 }
 

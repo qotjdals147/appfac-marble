@@ -14,8 +14,8 @@ import {
 const ROOM_TTL_MS = 6 * 60 * 60 * 1000; // 마지막 활동 후 6시간이면 방 정리
 const MAX_CHAT = 80;
 const AI_STEP_MS = 800;    // AI 차례 한 행동 사이 간격
-const AI_ROLL_WAIT = 5200; // AI 주사위 연출(여유 템포: 최대 12칸 ~4.9초)을 기다리는 간격
-const AUTO_END_MS = 800;   // 사람 차례 행동 완료(end) 후 서버가 대신 턴을 넘기는 대비 타이머 (클라이언트는 0.6초에 보냄)
+const AI_ROLL_WAIT = 7600; // AI 주사위 연출(한 단계 더 여유: 주사위 1.1초 + 배지 0.95초 + 최대 12칸 3.4초 + 도착 0.8초)을 기다리는 간격
+const AUTO_END_MS = 1200;  // 사람 차례 행동 완료(end) 후 서버가 대신 턴을 넘기는 대비 타이머 (클라이언트는 0.85초에 보냄)
 
 const AI_PRESETS = [
   { name: '지우', avatar: '🐶', aiType: 'aggressive' },
@@ -289,14 +289,15 @@ export class MarbleRoom {
   }
 
   // 현재 차례 기준으로 잠수(AFK) 카운트다운 마감 시각을 갱신한다.
-  // 사람 차례(&& !afk) → 지금부터 5초 뒤 마감, AI·AFK 대행 차례 → 마감 없음.
+  // 주사위를 굴릴 차례(phase 'idle')의 사람만 5초 마감 — 매입·건설·통행료·카드 등 모달(phase !== 'idle')에서는
+  // 고민할 시간을 뺏지 않도록 타이머를 걸지 않는다. AI·AFK 대행 차례도 마감 없음.
   touchTurnDeadline() {
     const room = this.room;
     const g = room && room.game;
     if (!g) return;
     if (room.status === 'playing' && g.status === 'playing') {
       const cur = g.players[g.turn];
-      if (cur && !cur.isAI && !cur.afk) g.afkDeadline = Date.now() + AFK_MS;
+      if (cur && !cur.isAI && !cur.afk && g.phase === 'idle') g.afkDeadline = Date.now() + AFK_MS;
       else g.afkDeadline = null;
     } else {
       g.afkDeadline = null;
@@ -312,9 +313,9 @@ export class MarbleRoom {
       const cur = g.players[g.turn];
       if (cur && (cur.isAI || cur.afk)) {
         when = Math.min(when, Date.now() + (aiDelay || AI_STEP_MS));
-      } else if (cur && g.afkDeadline) {
-        when = Math.min(when, g.afkDeadline);
-        // 행동 완료(end) 뒤에는 클라이언트 자동 넘김(0.6초)이 누락돼도 서버가 곧바로 넘길 수 있게 알람을 당겨 건다
+      } else if (cur && !cur.isAI) {
+        // 사람 차례 — 주사위 대기(idle)면 5초 잠수 마감, 행동 완료(end)면 자동 넘김 대비 타이머
+        if (g.afkDeadline) when = Math.min(when, g.afkDeadline);
         if (g.phase === 'end') when = Math.min(when, Date.now() + AUTO_END_MS);
       }
     }
@@ -364,8 +365,8 @@ export class MarbleRoom {
       const g = this.room.game;
       if (this.room.status === 'playing' && g && g.status === 'playing') {
         const cur = g.players[g.turn];
-        // 1) 사람 차례에서 5초 무입력 → AI 대행(afk) 전환
-        if (cur && !cur.isAI && !cur.afk && g.afkDeadline && now >= g.afkDeadline - 30) {
+        // 1) 주사위 대기(idle) 사람 차례에서 5초 무입력 → AI 대행(afk) 전환
+        if (cur && !cur.isAI && !cur.afk && g.phase === 'idle' && g.afkDeadline && now >= g.afkDeadline - 30) {
           markAfk(g, cur.id, true);
           g.afkDeadline = null;
           this.broadcast();
@@ -718,6 +719,13 @@ export class MarbleRoom {
     if (wasAfk) markAfk(g, player.id, false); // 직접 조작하면 AI 대행에서 복귀
     if (g.status === 'finished') { await this.finishGame(); return; }
     this.touchTurnDeadline();
+    // 주사위를 굴렸는데 더블이라 같은 사람이 한 번 더(phase 'idle') — 클라이언트가 주사위·이동 연출을
+    // 재생하는 동안 5초 잠수 타이머가 흐르지 않도록 연출 예상 시간만큼 마감을 미룬다.
+    // (연출이 끝나면 클라이언트가 activity 를 보내 그 시점부터 정확히 5초를 센다)
+    if (msg.action && msg.action.type === 'roll' && g.phase === 'idle' && g.afkDeadline && g.lastRoll) {
+      const est = 1300 + (g.lastRoll.steps || 0) * 280 + 900;
+      g.afkDeadline = Math.max(g.afkDeadline, Date.now() + AFK_MS + est);
+    }
     const cur2 = g.players[g.turn];
     const aiDelay = cur2 && (cur2.isAI || cur2.afk) ? ((msg.action && msg.action.type === 'roll') ? AI_ROLL_WAIT : AI_STEP_MS) : 0;
     await this.save(aiDelay);
@@ -743,7 +751,8 @@ export class MarbleRoom {
     if (!g || room.status !== 'playing' || g.status !== 'playing') return;
     const cur = g.players[g.turn];
     if (!cur || cur.id !== player.id || cur.isAI || cur.afk) return;
-    g.afkDeadline = Date.now() + AFK_MS;
+    // 모달(매입·건설·통행료 등) 고민 중에는 잠수 타이머를 돌리지 않는다
+    g.afkDeadline = g.phase === 'idle' ? Date.now() + AFK_MS : null;
     await this.save(0);
     this.broadcast();
   }

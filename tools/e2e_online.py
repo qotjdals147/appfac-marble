@@ -192,9 +192,10 @@ def drive_turn(page, pass_buy=False, max_iter=90):
                 page.locator('#decisionRoot [data-act="pay_toll"]').first.click()
             _timed_wait_state(page, lambda s: moved(s) or s['phase'] != 'toll', 5, 'toll')
         elif ph == 'warp':
-            need(page, '#decisionRoot .warp-btn')
-            page.locator('#decisionRoot .warp-btn').first.click()
-            _timed_wait_state(page, lambda s: moved(s) or s['phase'] != 'warp', 5, 'warp')
+            # 팝업 없이 보드에서 칸을 직접 눌러 워프
+            need(page, '#tilesLayer [data-tile].warp-pick', 8)
+            page.locator('#tilesLayer [data-tile].warp-pick').first.click()
+            _timed_wait_state(page, lambda s: moved(s) or s['phase'] != 'warp', 8, 'warp')
         elif ph == 'card':
             need(page, '#decisionRoot [data-act="card_ok"]')
             page.locator('#decisionRoot [data-act="card_ok"]').first.click()
@@ -669,6 +670,88 @@ def main():
         B2.click('#btnRoomLeaveTop')
         wait_until(lambda: B2.locator('#view-lobby:not(.hidden)').count() == 1)
         ctxA2.close(); ctxB2.close()
+
+        # ── 온라인 잠수(AFK): 모달(매입·건설·통행료·카드 등) 고민 중에는 5초 타이머가 돌지 않는다 ──
+        ctxA3, A3, errA3 = mk(browser, {'width': 1440, 'height': 900}, 1)
+        all_errs.append(('A3', errA3))
+        A3.goto(SITE + '/' + Q, wait_until='load'); A3.wait_for_timeout(400)
+        A3.fill('#nickInput', '성민')
+        A3.fill('#roomTitle', '모달 잠수 점검 방')
+        A3.click('#modeCards [data-mode="speed15"]')
+        A3.click('#btnCreateRoom')
+        ok = wait_until(lambda: A3.locator('#view-room:not(.hidden)').count() == 1)
+        check('모달 잠수 점검 방 생성', bool(ok))
+        code6 = A3.locator('#wrCode').inner_text().strip()
+        ctxB3, B3, errB3 = mk(browser, {'width': 390, 'height': 844}, 2)
+        all_errs.append(('B3', errB3))
+        B3.goto(SITE + '/?r=' + code6 + '&api=http://127.0.0.1:8787&fast=1&dbg=1', wait_until='load')
+        wait_until(lambda: B3.locator('#view-setup:not(.hidden)').count() == 1)
+        B3.fill('#nickInput2', '지우'); B3.click('#btnSetupGo')
+        wait_until(lambda: A3.locator('#wrCount').inner_text() == '2/4')
+        A3.click('#wrStart')
+        ok = wait_until(lambda: A3.locator('#view-game:not(.hidden)').count() == 1 and B3.locator('#view-game:not(.hidden)').count() == 1)
+        check('모달 잠수 점검 방 시작', bool(ok))
+        pid_a3 = A3.evaluate('window.AppFacMarble.profile().pid')
+        MODAL_PHASES = ('buy', 'build', 'toll', 'card', 'debt')
+        saw_idle_deadline = False
+        modal_st = None
+        t_loop = time.time()
+        while time.time() - t_loop < 50:
+            stx = state(A3)
+            if not stx or stx['status'] != 'playing':
+                break
+            curx = stx['players'][stx['turn']]
+            phx = stx['phase']
+            if curx['id'] == pid_a3:
+                if phx in MODAL_PHASES:
+                    modal_st = stx
+                    break
+                if phx == 'idle':
+                    if not saw_idle_deadline:
+                        check('잠수: 주사위 대기(idle) 사람 차례에만 5초 마감 걸림', bool(stx.get('afkDeadline')), stx.get('afkDeadline'))
+                        ok_badge = wait_until(lambda: A3.locator('.afk-count').count() >= 1, 2)
+                        A3.evaluate("() => window.AppFacMarble.setBusy(true)")
+                        A3.wait_for_timeout(200)
+                        hidden = A3.locator('.afk-count').count() == 0
+                        A3.evaluate("() => window.AppFacMarble.setBusy(false)")
+                        A3.wait_for_timeout(200)
+                        shown_again = A3.locator('.afk-count').count() >= 1
+                        check('잠수: 주사위·이동 연출 중에는 카운트다운 배지 숨김', bool(ok_badge) and hidden and shown_again,
+                              f"badge={bool(ok_badge)} hidden={hidden} again={shown_again}")
+                        saw_idle_deadline = True
+                    btn = wait_sel(A3, '[data-act="roll"]:visible:not([disabled])', 3)
+                    if btn:
+                        btn.click()
+                    A3.wait_for_timeout(350)
+                    continue
+            A3.wait_for_timeout(350)
+        check('잠수: 주사위를 굴려 모달 상태 도달', bool(modal_st), modal_st and modal_st['phase'])
+        if modal_st:
+            ph_m = modal_st['phase']
+            check(f'잠수: 모달({ph_m}) 상태에서는 서버 afkDeadline 없음', modal_st.get('afkDeadline') is None, modal_st.get('afkDeadline'))
+            check(f'잠수: 모달({ph_m})에서 잠수 카운트다운 배지 숨김',
+                  A3.locator('.afk-count').count() == 0 and B3.locator('.afk-count').count() == 0,
+                  A3.locator('#centerP').inner_text()[:60].replace('\n', ' '))
+            A3.wait_for_timeout(6500)
+            st_m = state(A3)
+            me_m = [p for p in st_m['players'] if p['id'] == pid_a3][0]
+            check(f'잠수: 모달({ph_m})에서 6.5초 고민해도 AI 대행 안 됨', me_m.get('afk') is False and st_m['players'][st_m['turn']]['id'] == pid_a3,
+                  f"afk={me_m.get('afk')} phase={st_m['phase']}")
+            check(f'잠수: 모달({ph_m}) 6.5초 뒤에도 같은 모달 유지(행동 빼앗기지 않음)', st_m['phase'] == ph_m,
+                  f"{ph_m} → {st_m['phase']}")
+            # 모달을 닫고 턴을 마저 진행해 방을 정리 가능하게 둔다
+            if me_m.get('afk') is False:
+                try:
+                    drive_turn(A3, pass_buy=True)
+                except Exception as _e:
+                    print('  [모달 정리 생략]', _e)
+        if A3.locator('#btnRoomLeaveTop:visible').count():
+            A3.locator('#btnRoomLeaveTop:visible').first.click()
+            A3.wait_for_timeout(250)
+            if A3.locator('#leaveConfirmBtn').count():
+                A3.locator('#leaveConfirmBtn').click()
+            wait_until(lambda: A3.locator('#view-lobby:not(.hidden)').count() == 1, 5)
+        ctxA3.close(); ctxB3.close()
 
         for n, e in all_errs:
             check(f'{n} 콘솔 오류 0', len(e) == 0, e[:3])
