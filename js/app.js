@@ -680,6 +680,7 @@ function maybeAI() {
       else if (st2.phase === 'idle') applyAction(st2, c2.id, { type: 'roll' });
       else if (st2.phase === 'buy') applyAction(st2, c2.id, { type: 'pass' });
       else if (st2.phase === 'card') applyAction(st2, c2.id, { type: 'card_ok' });
+      else if (st2.phase === 'toll') applyAction(st2, c2.id, { type: 'pay_toll' });
     }
     renderGame();
   }, delay);

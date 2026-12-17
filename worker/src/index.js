@@ -379,6 +379,7 @@ export class MarbleRoom {
             else if (g.phase === 'buy') action = { type: 'pass' };
             else if (g.phase === 'build') action = { type: 'build_pass' };
             else if (g.phase === 'card') action = { type: 'card_ok' };
+            else if (g.phase === 'toll') action = { type: 'pay_toll' };
           }
           if (action) {
             let res = applyAction(g, cur.id, action);
@@ -388,6 +389,7 @@ export class MarbleRoom {
               else if (g.phase === 'buy') applyAction(g, cur.id, { type: 'pass' });
               else if (g.phase === 'build') applyAction(g, cur.id, { type: 'build_pass' });
               else if (g.phase === 'card') applyAction(g, cur.id, { type: 'card_ok' });
+              else if (g.phase === 'toll') applyAction(g, cur.id, { type: 'pay_toll' });
             }
             if (g.status === 'finished') { await this.finishGame(); return; }
             this.touchTurnDeadline();
