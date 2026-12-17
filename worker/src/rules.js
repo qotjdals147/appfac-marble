@@ -5,6 +5,7 @@
 export const START_CASH = 700;
 export const SALARY = 40;         // 월급날 통과·도착
 export const JAIL_FINE = 50;      // 야근지옥 보석금
+export const POT_RATE = 0.3;      // 세금 납부액 중 회식비 적립률 (납부액 자체는 그대로)
 export const JAIL_TURNS = 3;      // 야근지옥 기본 휴식 턴
 export const SELL_RATE = 0.8;     // 매각 환급률 (자산가치 기준)
 // 통행료 카드 면제율 — 남은 통행료 = 통행료 × (1 − 면제율)
@@ -140,6 +141,11 @@ export function costOf(tileIdx, toLevel) {
 export function valueOf(tileIdx, level) {
   return Math.round(TILES[tileIdx].price * VALUE_MULT[level]);
 }
+// 세금 납부액 → 회식비 적립금 (납부액의 POT_RATE만 적립, 만원 정수)
+export function potShareOf(amount) {
+  return Math.round(amount * POT_RATE);
+}
+
 export function tollOf(tileIdx, level, monopoly) {
   return Math.round(TILES[tileIdx].price * TOLL_RATE[level] * (monopoly ? 2 : 1));
 }
@@ -429,7 +435,7 @@ function declareBankrupt(state, p, creditor) {
     for (const k of Object.keys(p.props)) c.props[k] = p.props[k];
     addLog(state, '💥', p.name, `${c.name}에게 전 재산을 넘기고 파산`, -p.cash);
   } else {
-    if (creditor === 'pot') state.dinnerPot += p.cash;
+    if (creditor === 'pot') state.dinnerPot += Math.round(p.cash * POT_RATE);
     addLog(state, '💥', p.name, '파산', -p.cash);
   }
   p.cash = 0;
@@ -478,8 +484,8 @@ function resolveLanding(state, p) {
     addLog(state, '🧾', p.name, '세금 납부', -tax);
     if (p.cash >= tax) {
       p.cash -= tax;
-      state.dinnerPot += tax;
-      addLog(state, '🍖', '', `회식비 적립금 ${won(state.dinnerPot)}`);
+      state.dinnerPot += potShareOf(tax);
+      addLog(state, '🍖', '', `회식비 적립금 ${won(state.dinnerPot)} (세금의 ${Math.round(POT_RATE * 100)}%)`);
       afterResolve(state);
     } else {
       enterDebt(state, p, tax, 'pot', '세금 납부');
@@ -883,8 +889,8 @@ export function applyAction(state, actorId, action) {
       p.cash -= amount;
       if (state.pending.loanRepay) { p.loan = 0; p.loanTurns = 0; }
       if (creditor === 'pot') {
-        state.dinnerPot += amount;
-        addLog(state, '🍖', '', `회식비 적립금 ${won(state.dinnerPot)}`);
+        state.dinnerPot += potShareOf(amount);
+        addLog(state, '🍖', '', `회식비 적립금 ${won(state.dinnerPot)} (세금의 ${Math.round(POT_RATE * 100)}%)`);
       } else if (creditor !== 'bank') {
         const c = findPlayer(state, creditor);
         if (c) c.cash += amount;

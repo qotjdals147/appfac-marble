@@ -162,7 +162,7 @@ def main():
         if r1:
             check('세금: 현금 700 → 630 (10%)', r1['cash1'][0] == 630, r1['cash1'])
             check('회식비 칸: 이동 중에는 직전 적립금(0원)', r1['pots'] == ['0원'], r1['pots'])
-            check('회식비 칸: 도착 후 최신 적립금(₩70만) 반영', r1['pot_after'] == '₩70만', r1['pot_after'])
+            check('회식비 칸: 도착 후 최신 적립금(₩21만 · 세금 70의 30%) 반영', r1['pot_after'] == '₩21만', r1['pot_after'])
             owner_tag = p.evaluate("() => { const el = document.querySelector('#tilesLayer [data-tile=\"3\"] .t-owner'); return el ? el.textContent : ''; }")
             check('소유 칸: 누구 땅인지 이름 표시(연남동 · 지우)', owner_tag == '지우', owner_tag)
             p.screenshot(path=str(OUT / 'marble-money-timing-fix.png'))

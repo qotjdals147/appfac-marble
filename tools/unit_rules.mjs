@@ -55,6 +55,20 @@ function newGame2() {
   ok('3번 칸 도착 (빈 땅 매입 대기)', st.phase === 'buy' && st.pending.tile === 3, `${st.phase}/${st.pending && st.pending.tile}`);
 }
 
+// ── 1c) 세금 — 납부액은 그대로, 회식비 적립은 납부액의 30% ──
+{
+  const st = newGame2();
+  st.players[0].pos = 9; st.players[0].cash = 700;
+  const restore = dice(1, 2); // 9(명동) → 12(세금)
+  applyAction(st, 'p1', { type: 'roll' });
+  restore();
+  ok('세금 칸 도착', st.players[0].pos === 12, st.players[0].pos);
+  ok('세금: 현금 700 → 630 (10% 그대로 납부)', st.players[0].cash === 630, st.players[0].cash);
+  ok('세금: 회식비 적립은 납부액의 30% (70 → 21)', st.dinnerPot === 21, st.dinnerPot);
+  ok('세금: 로그에 적립률 표기', st.log.some((l) => l.text.includes('회식비 적립금') && l.text.includes('30%')),
+    st.log.slice(-3).map((l) => l.text).join(' | '));
+}
+
 // ── 2) 0단계 땅만 매입 → 타인 도착 통행료 → 재도착 건설 → 건물만 매각 1→0 → 땅 매각 0→미소유 ──
 {
   const st = newGame2();
@@ -296,6 +310,7 @@ function newGame2() {
   ok('debt 유지 (납부는 별도)', st.phase === 'debt');
   st.pending.amount = 100;
   ok('debt 납부 완료 → phase end', applyAction(st, 'p1', { type: 'debt_pay' }).ok && st.phase !== 'debt', st.phase);
+  ok('세금 debt 납부도 회식비 30%만 적립 (100 → 30)', st.dinnerPot === 30, st.dinnerPot);
 }
 
 // ── 7) AI: 빈 땅 매입/건설 · 재도착 건설 · debt 처리 ──

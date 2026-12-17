@@ -2,7 +2,7 @@
 import {
   TILES, GROUPS, GROUP_ORDER, GROUP_TILES, MODES, AVATARS, PLAYER_COLORS, REACTIONS,
   LEVEL_NAMES, TOLL_RATE, START_CASH, SALARY, JAIL_FINE, JAIL_TURNS, SPEED_TURNS, THREE_COLOR_GOAL, MAX_PLAYERS, TILE_COUNT,
-  LOAN_MIN, LOAN_MAX, LOAN_DEFAULT, LOAN_TURNS, CARDS, SKIP_RATE, SKIP_CARDS,
+  LOAN_MIN, LOAN_MAX, LOAN_DEFAULT, LOAN_TURNS, CARDS, SKIP_RATE, SKIP_CARDS, POT_RATE,
   costOf, valueOf, tollOf, sellValue, sellBuildingValue, won,
   findPlayer, tileOwner, ownsGroup, groupOwner, groupOwnedCount, monopolyCount, totalAssets, propCount, rankedPlayers, currentPlayer,
   createGame, applyAction, aiChooseAction,
@@ -811,7 +811,7 @@ function currentTileChipHTML(state, cur) {
     return `<i class="cc-band" style="background:${col}"></i><b class="cc-name">${t.name}</b><span class="cc-fee">${fee}</span>`;
   }
   if (t.kind === 'card') return `<i class="cc-band" style="background:#F5B300"></i><b class="cc-name">랜덤 카드</b><span class="cc-fee">카드 <b>뽑기</b></span>`;
-  if (t.kind === 'tax') return `<i class="cc-band" style="background:#E5484D"></i><b class="cc-name">세금 납부</b><span class="cc-fee">현금의 10%</span>`;
+  if (t.kind === 'tax') return `<i class="cc-band" style="background:#E5484D"></i><b class="cc-name">세금 납부</b><span class="cc-fee">현금 10% · 적립 ${Math.round(POT_RATE * 100)}%</span>`;
   return `<b class="cc-name">${t.name}</b>`;
 }
 
@@ -835,7 +835,7 @@ function currentTilePCHTML(state, cur) {
     return `<div class="ct-name">${t.emoji} ${t.name}</div><div class="ct-meta"><span class="ct-lv">${desc}</span></div>`;
   }
   if (t.kind === 'card') return `<div class="ct-name">🃏 랜덤 카드</div><div class="ct-meta"><span class="ct-lv">${CARDS.length}종 덱 — 즉시 발동 · 보유 후 사용</span></div>`;
-  if (t.kind === 'tax') return `<div class="ct-name">🧾 세금 납부</div><div class="ct-meta"><span class="ct-lv">보유 현금의 10% (최소 ${won(50)}) → 회식비 적립금</span></div>`;
+  if (t.kind === 'tax') return `<div class="ct-name">🧾 세금 납부</div><div class="ct-meta"><span class="ct-lv">보유 현금의 10% (최소 ${won(50)}) 납부 → 그중 ${Math.round(POT_RATE * 100)}%만 회식비 적립</span></div>`;
   return `<div class="ct-name">${t.name}</div>`;
 }
 
@@ -1696,14 +1696,14 @@ function propertyModalHTML(state, ctx, idx) {
     const chips = {
       start: [`+${won(SALARY)}`, '월급날 통과·도착'],
       overtime: ['3턴 휴식', `보석금 ${won(JAIL_FINE)}`, '야근 면제권'],
-      dinner: [`수령 ${won(state.dinnerPot)}`, '세금·카드 적립'],
+      dinner: [`수령 ${won(state.dinnerPot)}`, '세금 30%·카드 적립'],
       train: ['원하는 칸 1곳', '즉시 이동'],
     }[t.variant] || [];
     body += `<div class="m-title">${t.emoji} ${t.name}</div><div class="chip-row">${chips.map((c) => `<span class="mini-chip">${c}</span>`).join('')}</div>`;
   } else if (t.kind === 'card') {
     body += `<div class="m-title">🃏 랜덤 카드</div><div class="chip-row"><span class="mini-chip">${CARDS.length}종 덱</span><span class="mini-chip">⚡ 즉시 발동 · 🎒 보유 후 사용</span><span class="mini-chip">통행료 100 · 50 · 30%</span><span class="mini-chip">최고가 상권 강제 매각</span></div>`;
   } else if (t.kind === 'tax') {
-    body += `<div class="m-title">🧾 세금 납부</div><div class="chip-row"><span class="mini-chip">현금 10%</span><span class="mini-chip">최소 ${won(50)}</span><span class="mini-chip">→ 회식비 ${won(state.dinnerPot)}</span></div>`;
+    body += `<div class="m-title">🧾 세금 납부</div><div class="chip-row"><span class="mini-chip">현금 10%</span><span class="mini-chip">최소 ${won(50)}</span><span class="mini-chip">회식비 적립 ${Math.round(POT_RATE * 100)}%</span><span class="mini-chip">→ 회식비 ${won(state.dinnerPot)}</span></div>`;
   }
   return `<div class="modal-overlay" data-ui="bg"><div class="modal narrow">
     <div class="m-top"><span class="m-kicker">칸 정보</span><button class="m-close" type="button" data-ui="close">✕</button></div>
@@ -2467,7 +2467,7 @@ function init() {
 }
 
 window.AppFacMarble = {
-  version: '1.6.2',
+  version: '1.6.3',
   state: () => { const c = activeGame(); return c ? c.state : null; },
   profile: () => S.profile,
   api: API,

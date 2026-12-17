@@ -78,7 +78,7 @@ def main():
             p.wait_for_timeout(60)
         check('라이브: 도착 후 돈 흐름 배너', banner)
         pot2 = p.evaluate("() => { const e = document.querySelector('#tilesLayer [data-tile=\"16\"] .c-pot'); return e ? e.textContent : ''; }")
-        check('라이브: 회식비 적립금 갱신(₩70만)', pot2 == '₩70만', pot2)
+        check('라이브: 회식비 적립금 갱신(₩21만 · 세금 30%)', pot2 == '₩21만', pot2)
         p.screenshot(path=str(OUT / 'marble-live-check.png'))
         check('라이브 콘솔 오류 0', len(errs) == 0, errs[:3])
         b.close()
