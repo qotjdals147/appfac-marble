@@ -2406,7 +2406,7 @@ function init() {
 }
 
 window.AppFacMarble = {
-  version: '1.3.0',
+  version: '1.4.0',
   state: () => { const c = activeGame(); return c ? c.state : null; },
   profile: () => S.profile,
   api: API,

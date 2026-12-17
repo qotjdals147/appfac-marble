@@ -84,7 +84,8 @@ for (const g of GROUP_ORDER) GROUP_TILES[g] = TILES.filter((t) => t.g === g).map
 
 // 0단계 = 상권 땅만 소유(건물 없음), 1~3단계 = 건물 단계
 export const LEVEL_NAMES = ['땅', '팝업 매대', '직영 매장', '본사 타워'];
-export const TOLL_RATE = [0.10, 0.22, 0.36, 0.55];   // 0단계 땅 10% → 1단계 22% → 2단계 36% → 3단계 55%
+// 오리지널 부루마불에 가깝되 살짝 약한 요율 — 0단계 땅 12% → 1단계 45% → 2단계 100% → 3단계 200% (독점 시 ×2)
+export const TOLL_RATE = [0.12, 0.45, 1.00, 2.00];
 export const VALUE_MULT = [0.5, 1.0, 1.5, 2.5];        // 누적 투자액 기준 자산가치
 // BUILD_MULT[level] = 그 단계로 만들 때 드는 비용 배수 (0단계 땅 매입 0.5P, 1·2단계 각 0.5P, 3단계 1.0P)
 export const BUILD_MULT = [0.5, 0.5, 0.5, 1.0];
