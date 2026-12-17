@@ -923,7 +923,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .mini-chip { display: inline-flex; align-items: center; height: 26px; padding: 0 9px; border-radius: 999px; background: #F2F4F6; color: var(--sub); font-size: 10.5px; font-weight: 750; letter-spacing: -.03em; white-space: nowrap; }
 .mini-chip.due { background: #FFF4F2; color: #B42318; }
 .hand-cards { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
-.hand-card { display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 12px; background: #FFF9E6; border: 1.5px solid #F0DC96; }
+.hand-card { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: 12px; background: #FFF9E6; border: 1.5px solid #F0DC96; }
 .hand-card.zero { background: #F7F8FA; border-color: var(--line-soft); opacity: .65; }
 .hand-card .hc-ic { font-size: 20px; line-height: 1; flex: none; }
 .hand-card > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
@@ -936,7 +936,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .timing-badge.keep { background: #E8F3FF; color: #1B64DA; border: 1px solid #C9E0FF; }
 .hand-sec { display: flex; align-items: center; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
 .hand-note { font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: -.02em; }
-.hand-instant { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.hand-instant { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; max-height: 116px; overflow-y: auto; padding-right: 2px; }
 .hand-instant .hi-chip { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 8px; background: rgb(255 243 224 / 70%); border: 1px solid #F6E3C4; color: #7A4A00; font-size: 10px; font-weight: 750; letter-spacing: -.02em; white-space: nowrap; }
 /* 통행료 모달 — 보유 카드 사용 버튼 */
 .skip-btn { justify-content: flex-start; gap: 5px; font-size: 12px; }
@@ -1108,3 +1108,11 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .invest-modal .m-desc { font-size: 12px; font-weight: 650; color: var(--sub); line-height: 1.5; margin: 2px 0 4px; }
 .invest-modal .amount-cards .amt-card.due b { color: #0B7A54; }
+
+/* 보유함 — 즉시 발동 카드는 접어 두어 모달이 390px 화면 안에 들어오게 한다 */
+.hand-more { margin-top: 8px; }
+.hand-more > summary { list-style: none; display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 4px 2px; }
+.hand-more > summary::-webkit-details-marker { display: none; }
+.hand-more > summary .hj-caret { margin-left: auto; color: #8B95A1; font-size: 12px; transition: transform .15s; }
+.hand-more[open] > summary .hj-caret { transform: rotate(180deg); }
+.hand-more .hand-instant { max-height: 140px; overflow-y: auto; padding-right: 2px; }

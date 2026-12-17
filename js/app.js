@@ -1692,8 +1692,10 @@ function handModalHTML(cur, state, ctx) {
       ${boosts.map((r) => `<div class="hand-card ${r.n ? '' : 'zero'}"><span class="hc-ic">${r.icon}</span><div><b>${r.name}</b><span class="hc-kw">${r.kw}</span></div><em class="hc-cnt">${r.n}장</em>${r.n ? `<button class="hc-use" type="button" data-boost-use="${r.key}" ${canBoost ? '' : 'disabled'}>사용</button>` : ''}</div>`).join('')}
     </div>
     ${boosts.some((r) => r.n) && !canBoost ? '<div class="m-note">인상 쿠폰은 <b>내 차례에 주사위를 굴리기 전</b>, 내 상권이 있을 때 쓸 수 있습니다.</div>' : ''}
-    <div class="hand-sec"><span class="timing-badge instant">⚡ 즉시 발동</span><span class="hand-note">뽑는 즉시 적용 · 보관되지 않음</span></div>
-    <div class="hand-instant">${instant.map((c) => `<span class="hi-chip">${c.icon} ${c.title}</span>`).join('')}</div>
+    <details class="hand-more">
+      <summary><span class="timing-badge instant">⚡ 즉시 발동</span><span class="hand-note">${instant.length}종 · 뽑는 즉시 적용</span><span class="hj-caret" aria-hidden="true">▾</span></summary>
+      <div class="hand-instant">${instant.map((c) => `<span class="hi-chip">${c.icon} ${c.title}</span>`).join('')}</div>
+    </details>
     <div class="m-actions"><button class="m-btn ghost" type="button" data-ui="close">닫기</button></div>
   </div></div>`;
 }

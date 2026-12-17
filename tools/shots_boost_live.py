@@ -78,9 +78,10 @@ def main():
             st.turn = 0; st.phase = 'idle'; st.pending = null; st.currentCard = null; st.lastRoll = null;
             window.AppFacMarble.refresh();
         }""")
-        page.wait_for_timeout(300)
+        page.wait_for_timeout(2900)  # 상태 변경으로 뜬 돈 흐름 배너가 지나가길 기다린다
         page.locator('#centerM .card-btn').click()
         wait_sel(page, '#modalRoot [data-boost-use="boost30"]', 6)
+        page.wait_for_timeout(900)
         page.screenshot(path=str(OUT / 'marble-boost-hand-live.png'))
         page.locator('#modalRoot [data-boost-use="boost30"]').click()
         page.wait_for_timeout(400)
