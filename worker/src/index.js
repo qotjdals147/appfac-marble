@@ -1,0 +1,562 @@
+// 앱팩마블 실시간 서버 — Cloudflare Worker + Durable Objects
+// 라우트
+//   GET  /api/health
+//   GET  /api/rooms                → 공개(비밀번호 포함) 방 목록
+//   POST /api/create               → 방 생성 { title, mode, visibility, password } → { code }
+//   GET  /api/room-info?code=XX    → 방 존재/상태 확인
+//   WS   /api/lobby                → 로비 방 목록 실시간 구독
+//   WS   /api/room?code=XX         → 게임 방 (입장 · 행동 · 채팅)
+import {
+  applyAction, createGame, MODES, AVATARS, REACTIONS, MAX_PLAYERS, PLAYER_COLORS, roomSummary,
+} from './rules.js';
+
+const ROOM_TTL_MS = 6 * 60 * 60 * 1000; // 마지막 활동 후 6시간이면 방 정리
+const MAX_CHAT = 80;
+
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Max-Age': '86400',
+};
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...CORS },
+  });
+}
+
+function cleanText(s, max) {
+  return String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function genCode() {
+  const L = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const r = (n) => Math.floor(Math.random() * n);
+  return L[r(L.length)] + L[r(L.length)] + '-' + String(1000 + r(9000));
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+
+    try {
+      if (path === '/' || path === '/api/health') {
+        return json({ ok: true, name: 'appfac-marble-rt', time: Date.now() });
+      }
+
+      if (path === '/api/rooms' && request.method === 'GET') {
+        const stub = env.LOBBY.get(env.LOBBY.idFromName('main'));
+        const res = await stub.fetch('https://lobby/list');
+        const data = await res.json();
+        return json({ ok: true, rooms: data.rooms || [] });
+      }
+
+      if (path === '/api/lobby') {
+        if (request.headers.get('Upgrade') !== 'websocket') return json({ ok: false, error: 'upgrade_required' }, 400);
+        const stub = env.LOBBY.get(env.LOBBY.idFromName('main'));
+        return stub.fetch('https://lobby/ws', { headers: request.headers });
+      }
+
+      if (path === '/api/room') {
+        const code = String(url.searchParams.get('code') || '').toUpperCase();
+        if (!/^[A-Z]{2}-\d{4}$/.test(code)) return json({ ok: false, error: 'bad_code' }, 400);
+        if (request.headers.get('Upgrade') !== 'websocket') return json({ ok: false, error: 'upgrade_required' }, 400);
+        const stub = env.ROOM.get(env.ROOM.idFromName(code));
+        return stub.fetch(`https://room/ws?code=${encodeURIComponent(code)}`, { headers: request.headers });
+      }
+
+      if (path === '/api/room-info') {
+        const code = String(url.searchParams.get('code') || '').toUpperCase();
+        if (!/^[A-Z]{2}-\d{4}$/.test(code)) return json({ ok: true, exists: false });
+        const stub = env.ROOM.get(env.ROOM.idFromName(code));
+        const res = await stub.fetch('https://room/info');
+        const data = await res.json();
+        return json({ ok: true, ...data });
+      }
+
+      if (path === '/api/create' && request.method === 'POST') {
+        let body;
+        try { body = await request.json(); } catch (e) { return json({ ok: false, error: 'bad_json' }, 400); }
+        const mode = MODES[body.mode] ? body.mode : 'classic';
+        const title = cleanText(body.title, 24) || '앱팩마블 한 판';
+        let visibility = ['public', 'password', 'invite'].includes(body.visibility) ? body.visibility : 'public';
+        let password = '';
+        if (visibility === 'password') {
+          password = String(body.password || '').replace(/\D/g, '').slice(0, 4);
+          if (password.length !== 4) return json({ ok: false, error: 'bad_password', message: '비밀번호는 숫자 4자리로 정해 주세요.' }, 400);
+        }
+        let code = '';
+        for (let i = 0; i < 6; i++) {
+          code = genCode();
+          const stub = env.ROOM.get(env.ROOM.idFromName(code));
+          const ex = await (await stub.fetch('https://room/exists')).json();
+          if (!ex.exists) break;
+          code = '';
+        }
+        if (!code) return json({ ok: false, error: 'no_code' }, 503);
+        const stub = env.ROOM.get(env.ROOM.idFromName(code));
+        const initRes = await stub.fetch('https://room/init', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ code, title, mode, visibility, password, createdAt: Date.now() }),
+        });
+        if (!initRes.ok) return json({ ok: false, error: 'init_failed' }, 500);
+        return json({ ok: true, code, title, mode, visibility });
+      }
+
+      return json({ ok: false, error: 'not_found' }, 404);
+    } catch (err) {
+      return json({ ok: false, error: 'server_error', message: String(err && err.message || err) }, 500);
+    }
+  },
+};
+
+// ─────────────────────────────────────────────────────────────
+// 로비 — 공개 방 목록을 모아 실시간으로 뿌린다
+// ─────────────────────────────────────────────────────────────
+export class MarbleLobby {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.registry = {};
+    this.ctx.blockConcurrencyWhile(async () => {
+      const saved = await this.ctx.storage.get('registry');
+      if (saved && typeof saved === 'object') this.registry = saved;
+    });
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === '/ws') {
+      if (request.headers.get('Upgrade') !== 'websocket') return json({ ok: false }, 400);
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.ctx.acceptWebSocket(server);
+      server.send(JSON.stringify({ t: 'rooms', rooms: this.list() }));
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    if (url.pathname === '/list') {
+      return json({ ok: true, rooms: this.list() });
+    }
+    if (url.pathname === '/update' && request.method === 'POST') {
+      const s = await request.json();
+      if (s && s.code) {
+        if (s.visibility === 'invite') delete this.registry[s.code];
+        else this.registry[s.code] = s;
+        await this.save();
+        this.broadcast();
+      }
+      return json({ ok: true });
+    }
+    if (url.pathname === '/remove' && request.method === 'POST') {
+      const s = await request.json();
+      if (s && s.code && this.registry[s.code]) {
+        delete this.registry[s.code];
+        await this.save();
+        this.broadcast();
+      }
+      return json({ ok: true });
+    }
+    return json({ ok: false, error: 'not_found' }, 404);
+  }
+
+  list() {
+    const now = Date.now();
+    const arr = Object.values(this.registry).filter((r) => r && now - (r.updatedAt || r.createdAt || 0) < ROOM_TTL_MS);
+    arr.sort((a, b) => {
+      const w = (a.status === 'waiting' ? 0 : 1) - (b.status === 'waiting' ? 0 : 1);
+      if (w !== 0) return w;
+      return (b.createdAt || 0) - (a.createdAt || 0);
+    });
+    return arr.map((r) => ({ ...r, count: r.count, status: r.status }));
+  }
+
+  async save() {
+    await this.ctx.storage.put('registry', this.registry);
+  }
+
+  broadcast() {
+    const msg = JSON.stringify({ t: 'rooms', rooms: this.list() });
+    for (const ws of this.ctx.getWebSockets()) {
+      try { ws.send(msg); } catch (e) { /* closed */ }
+    }
+  }
+
+  webSocketMessage(ws, message) {
+    // 로비 클라이언트는 수신 전용. 가끔 오는 ping 형태는 무시한다.
+    try {
+      const m = JSON.parse(message);
+      if (m && m.t === 'ping') ws.send(JSON.stringify({ t: 'pong' }));
+    } catch (e) { /* ignore */ }
+  }
+  webSocketClose(ws) { try { ws.close(); } catch (e) { /* ignore */ } }
+  webSocketError(ws) { try { ws.close(); } catch (e) { /* ignore */ } }
+}
+
+// ─────────────────────────────────────────────────────────────
+// 방 — 대기실 + 게임 상태 + 채팅
+// ─────────────────────────────────────────────────────────────
+export class MarbleRoom {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.room = null;
+    this.ctx.blockConcurrencyWhile(async () => {
+      this.room = (await this.ctx.storage.get('room')) || null;
+    });
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+
+    if (url.pathname === '/exists') return json({ exists: !!this.room });
+    if (url.pathname === '/info') {
+      if (!this.room) return json({ exists: false });
+      return json({
+        exists: true,
+        code: this.room.code,
+        title: this.room.title,
+        mode: this.room.mode,
+        status: this.room.status,
+        count: this.room.players.length,
+        locked: this.room.visibility === 'password',
+        inviteOnly: this.room.visibility === 'invite',
+      });
+    }
+    if (url.pathname === '/init' && request.method === 'POST') {
+      if (this.room) return json({ ok: false, error: 'exists' }, 409);
+      const b = await request.json();
+      this.room = {
+        code: b.code,
+        title: cleanText(b.title, 24) || '앱팩마블 한 판',
+        mode: MODES[b.mode] ? b.mode : 'classic',
+        visibility: ['public', 'password', 'invite'].includes(b.visibility) ? b.visibility : 'public',
+        password: b.visibility === 'password' ? String(b.password || '') : '',
+        status: 'waiting',
+        hostId: null,
+        players: [],
+        chat: [],
+        game: null,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      await this.save();
+      await this.notifyLobby();
+      return json({ ok: true });
+    }
+
+    if (url.pathname === '/ws') {
+      if (request.headers.get('Upgrade') !== 'websocket') return json({ ok: false }, 400);
+      if (!this.room) {
+        // 방이 없으면 소켓을 열지 않고 오류를 보낸다
+        return json({ ok: false, error: 'no_room' }, 404);
+      }
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.ctx.acceptWebSocket(server);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    return json({ ok: false, error: 'not_found' }, 404);
+  }
+
+  async save() {
+    if (!this.room) return;
+    this.room.updatedAt = Date.now();
+    await this.ctx.storage.put('room', this.room);
+    try { await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS); } catch (e) { /* ignore */ }
+  }
+
+  async alarm() {
+    if (!this.room) return;
+    const code = this.room.code;
+    for (const ws of this.ctx.getWebSockets()) {
+      try { ws.send(JSON.stringify({ t: 'closed', message: '오래 사용하지 않아 방이 정리되었어요.' })); } catch (e) { /* ignore */ }
+      try { ws.close(1000, 'expired'); } catch (e) { /* ignore */ }
+    }
+    await this.removeFromLobby(code);
+    this.room = null;
+    await this.ctx.storage.deleteAll();
+  }
+
+  publicRoom() {
+    if (!this.room) return null;
+    const r = this.room;
+    return {
+      code: r.code,
+      title: r.title,
+      mode: r.mode,
+      visibility: r.visibility,
+      hasPassword: !!r.password,
+      status: r.status,
+      hostId: r.hostId,
+      players: r.players,
+      chat: r.chat,
+      game: r.game,
+      createdAt: r.createdAt,
+    };
+  }
+
+  send(ws, obj) {
+    try { ws.send(JSON.stringify(obj)); } catch (e) { /* ignore */ }
+  }
+
+  broadcast() {
+    const msg = JSON.stringify({ t: 'room', room: this.publicRoom() });
+    for (const ws of this.ctx.getWebSockets()) {
+      try { ws.send(msg); } catch (e) { /* ignore */ }
+    }
+  }
+
+  async notifyLobby() {
+    if (!this.room) return;
+    try {
+      const lobby = this.env.LOBBY.get(this.env.LOBBY.idFromName('main'));
+      await lobby.fetch('https://lobby/update', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(roomSummary(this.room)),
+      });
+    } catch (e) { /* lobby 알림 실패는 게임 진행에 영향 없음 */ }
+  }
+
+  async removeFromLobby(code) {
+    try {
+      const lobby = this.env.LOBBY.get(this.env.LOBBY.idFromName('main'));
+      await lobby.fetch('https://lobby/remove', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+    } catch (e) { /* ignore */ }
+  }
+
+  wsPid(ws) {
+    try {
+      const a = ws.deserializeAttachment();
+      return a && a.pid ? a.pid : null;
+    } catch (e) { return null; }
+  }
+
+  async webSocketMessage(ws, raw) {
+    let msg;
+    try { msg = JSON.parse(raw); } catch (e) { return; }
+    if (!msg || typeof msg.t !== 'string') return;
+    if (!this.room) { this.send(ws, { t: 'error', code: 'no_room', message: '방을 찾을 수 없어요.' }); return; }
+
+    if (msg.t === 'join') return this.handleJoin(ws, msg);
+    if (msg.t === 'ping') { this.send(ws, { t: 'pong' }); return; }
+
+    const pid = this.wsPid(ws);
+    if (!pid) { this.send(ws, { t: 'error', code: 'not_joined', message: '먼저 방에 입장해 주세요.' }); return; }
+    const player = this.room.players.find((p) => p.id === pid);
+    if (!player) { this.send(ws, { t: 'error', code: 'kicked', message: '이 방에 참가되어 있지 않아요.' }); return; }
+
+    if (msg.t === 'chat') return this.handleChat(player, msg);
+    if (msg.t === 'action') return this.handleAction(ws, player, msg);
+    if (msg.t === 'start') return this.handleStart(ws, player);
+    if (msg.t === 'restart') return this.handleRestart(ws, player);
+    if (msg.t === 'leave') return this.handleLeave(ws, player);
+    if (msg.t === 'rename') return this.handleRename(ws, player, msg);
+  }
+
+  async handleJoin(ws, msg) {
+    const pid = cleanText(msg.pid, 40);
+    if (!pid) { this.send(ws, { t: 'error', code: 'bad_pid', message: '잘못된 접속 정보예요.' }); return; }
+    const name = cleanText(msg.name, 12) || '플레이어';
+    const avatar = AVATARS.includes(msg.avatar) ? msg.avatar : AVATARS[0];
+    const fromLink = !!msg.fromLink;
+    const room = this.room;
+    const existing = room.players.find((p) => p.id === pid);
+
+    // 같은 pid의 이전 소켓이 열려 있으면 정리
+    for (const other of this.ctx.getWebSockets()) {
+      if (other === ws) continue;
+      try {
+        const a = other.deserializeAttachment();
+        if (a && a.pid === pid) other.close(4000, 'replaced');
+      } catch (e) { /* ignore */ }
+    }
+
+    if (existing) {
+      existing.name = name;
+      existing.avatar = avatar;
+      existing.connected = true;
+      ws.serializeAttachment({ pid });
+      await this.save();
+      this.send(ws, { t: 'joined', you: pid });
+      this.broadcast();
+      return;
+    }
+
+    if (room.status !== 'waiting') {
+      this.send(ws, { t: 'error', code: 'started', message: '이미 시작한 방이에요. 새 방을 만들거나 다른 방에 입장해 주세요.' });
+      return;
+    }
+    if (room.players.length >= MAX_PLAYERS) {
+      this.send(ws, { t: 'error', code: 'full', message: '방이 가득 찼어요 (최대 4명).' });
+      return;
+    }
+    if (room.visibility === 'password' && !fromLink) {
+      const pw = String(msg.password || '').replace(/\D/g, '');
+      if (pw !== room.password) {
+        this.send(ws, { t: 'error', code: 'bad_password', message: '비밀번호가 맞지 않아요.' });
+        return;
+      }
+    }
+    const seat = room.players.length;
+    room.players.push({
+      id: pid, name, avatar, seat,
+      color: PLAYER_COLORS[seat % PLAYER_COLORS.length],
+      connected: true, joinedAt: Date.now(),
+    });
+    if (!room.hostId) room.hostId = pid;
+    ws.serializeAttachment({ pid });
+    await this.save();
+    this.send(ws, { t: 'joined', you: pid });
+    this.broadcast();
+    await this.notifyLobby();
+  }
+
+  async handleRename(ws, player, msg) {
+    const name = cleanText(msg.name, 12);
+    const avatar = AVATARS.includes(msg.avatar) ? msg.avatar : player.avatar;
+    if (name) player.name = name;
+    player.avatar = avatar;
+    if (this.room.game) {
+      const gp = this.room.game.players.find((p) => p.id === player.id);
+      if (gp) { if (name) gp.name = name; gp.avatar = avatar; }
+    }
+    await this.save();
+    this.broadcast();
+  }
+
+  async handleStart(ws, player) {
+    const room = this.room;
+    if (room.status !== 'waiting') { this.send(ws, { t: 'error', code: 'bad_state', message: '이미 시작했어요.' }); return; }
+    if (room.hostId !== player.id) { this.send(ws, { t: 'error', code: 'not_host', message: '방장만 시작할 수 있어요.' }); return; }
+    if (room.players.length < 2) { this.send(ws, { t: 'error', code: 'need_players', message: '2명 이상 모여야 시작할 수 있어요.' }); return; }
+    room.game = createGame(room.mode, room.players.map((p) => ({ id: p.id, name: p.name, avatar: p.avatar })));
+    room.status = 'playing';
+    room.chat = [];
+    await this.save();
+    this.broadcast();
+    await this.notifyLobby();
+  }
+
+  async handleRestart(ws, player) {
+    const room = this.room;
+    if (room.status !== 'finished') { this.send(ws, { t: 'error', code: 'bad_state', message: '아직 게임이 끝나지 않았어요.' }); return; }
+    if (room.hostId !== player.id) { this.send(ws, { t: 'error', code: 'not_host', message: '방장만 다시 시작할 수 있어요.' }); return; }
+    room.status = 'waiting';
+    room.game = null;
+    room.chat = [];
+    // 나간 사람 정리
+    room.players = room.players.filter((p) => p.connected);
+    room.players.forEach((p, i) => { p.seat = i; p.color = PLAYER_COLORS[i % PLAYER_COLORS.length]; });
+    if (!room.players.find((p) => p.id === room.hostId)) room.hostId = room.players[0] ? room.players[0].id : null;
+    await this.save();
+    this.broadcast();
+    await this.notifyLobby();
+  }
+
+  async handleAction(ws, player, msg) {
+    const room = this.room;
+    if (room.status !== 'playing' || !room.game) {
+      this.send(ws, { t: 'error', code: 'bad_state', message: '지금은 게임 중이 아니에요.' });
+      return;
+    }
+    const res = applyAction(room.game, player.id, msg.action);
+    if (!res.ok) {
+      this.send(ws, { t: 'toast', message: res.error || '할 수 없는 동작이에요.' });
+      return;
+    }
+    if (room.game.status === 'finished') room.status = 'finished';
+    await this.save();
+    this.broadcast();
+    if (room.status === 'finished') await this.notifyLobby();
+  }
+
+  async handleChat(player, msg) {
+    const room = this.room;
+    const kind = msg.kind === 'react' ? 'react' : 'text';
+    let text = kind === 'react' ? String(msg.text || '') : cleanText(msg.text, 120);
+    if (kind === 'react' && !REACTIONS.includes(text)) text = REACTIONS[0];
+    if (!text) return;
+    const action = room.game && room.game.players.find((p) => p.id === player.id);
+    room.chat.push({
+      id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      pid: player.id,
+      name: player.name,
+      avatar: player.avatar,
+      color: (action && action.color) || player.color || PLAYER_COLORS[0],
+      kind,
+      text,
+      ts: Date.now(),
+    });
+    if (room.chat.length > MAX_CHAT) room.chat.splice(0, room.chat.length - MAX_CHAT);
+    await this.save();
+    this.broadcast();
+  }
+
+  async handleLeave(ws, player) {
+    const room = this.room;
+    const idx = room.players.findIndex((p) => p.id === player.id);
+    if (idx >= 0) room.players.splice(idx, 1);
+    if (room.status === 'waiting') {
+      if (room.players.length === 0) {
+        const code = room.code;
+        await this.removeFromLobby(code);
+        for (const other of this.ctx.getWebSockets()) { try { other.close(1000, 'closed'); } catch (e) { /* ignore */ } }
+        this.room = null;
+        await this.ctx.storage.deleteAll();
+        return;
+      }
+      room.players.forEach((p, i) => { p.seat = i; p.color = PLAYER_COLORS[i % PLAYER_COLORS.length]; });
+      if (room.hostId === player.id) room.hostId = (room.players.find((p) => p.connected) || room.players[0]).id;
+      await this.save();
+      this.broadcast();
+      await this.notifyLobby();
+      return;
+    }
+    // 게임 중 이탈: 좌석은 유지(재접속 가능), 접속 상태만 내린다
+    if (idx >= 0) player.connected = false;
+    if (room.game) {
+      const gp = room.game.players.find((p) => p.id === player.id);
+      if (gp) gp.connected = false;
+    }
+    await this.save();
+    this.broadcast();
+  }
+
+  async webSocketClose(ws) {
+    try { ws.close(); } catch (e) { /* ignore */ }
+    if (!this.room) return;
+    const pid = this.wsPid(ws);
+    if (!pid) return;
+    // 같은 pid의 다른 소켓이 아직 살아 있으면 접속 유지
+    for (const other of this.ctx.getWebSockets()) {
+      if (other === ws) continue;
+      try { const a = other.deserializeAttachment(); if (a && a.pid === pid) return; } catch (e) { /* ignore */ }
+    }
+    const p = this.room.players.find((x) => x.id === pid);
+    if (p) {
+      p.connected = false;
+      if (this.room.game) {
+        const gp = this.room.game.players.find((x) => x.id === pid);
+        if (gp) gp.connected = false;
+      }
+      await this.save();
+      this.broadcast();
+    }
+  }
+
+  async webSocketError(ws) {
+    try { ws.close(); } catch (e) { /* ignore */ }
+  }
+}

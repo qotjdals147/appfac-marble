@@ -1,0 +1,200 @@
+/* ─────────────────────────────────────────────
+   앱팩마블 — 게임판 공용 (9×9 테두리 = 32칸)
+   모서리 4 + 각 변 7칸씩 = 4 + 28 = 32
+   크기는 --bw / --ts(칸 한 변) 비례로 스케일 (모바일 374 ↔ PC 760)
+   ───────────────────────────────────────────── */
+.board {
+  --bw: 374px;
+  --gap: calc(var(--bw) * .0072);
+  --pad: calc(var(--bw) * .0102);
+  --ts: calc((var(--bw) - 2 * var(--pad) - 8 * var(--gap)) / 9);
+  position: relative;
+  width: var(--bw);
+  height: var(--bw);
+  display: grid;
+  grid-template-columns: repeat(9, 1fr);
+  grid-template-rows: repeat(9, 1fr);
+  gap: var(--gap);
+  padding: var(--pad);
+  background: #EFE9DA;
+  border-radius: calc(var(--bw) * .045);
+  box-shadow:
+    0 calc(var(--bw) * .006) 0 #DDD4BF,
+    0 calc(var(--bw) * .024) calc(var(--bw) * .06) rgba(25, 31, 40, .12);
+  overflow: hidden;
+  flex: none;
+}
+.board.lg { --bw: 760px; }
+
+/* ── 상권 타일 ── */
+.tile {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  background: #FFFFFF;
+  border: 1px solid #E4DDCC;
+  border-radius: calc(var(--ts) * .15);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: calc(var(--ts) * .155) calc(var(--ts) * .035) calc(var(--ts) * .075);
+  overflow: hidden;
+  box-shadow: 0 1px 0 rgba(25, 31, 40, .05);
+}
+.tile::before {
+  content: '';
+  position: absolute; top: 0; left: 0; right: 0;
+  height: calc(var(--ts) * .105);
+  background: var(--g, #C8CDD4);
+}
+.t-name {
+  font-size: calc(var(--ts) * .175);
+  font-weight: 760;
+  line-height: 1.06;
+  letter-spacing: -.055em;
+  text-align: center;
+  margin-top: calc(var(--ts) * .012);
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+/* 칸 아래 — 건물 아이콘 · 가격 · 말을 한 줄에 담아 겹침을 막는다 */
+.t-foot {
+  margin-top: auto;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--ts) * .03);
+}
+.t-icons {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--ts) * .018);
+  color: var(--o, #F5B300);
+  min-width: 0;
+}
+.bi { width: calc(var(--ts) * .23); height: calc(var(--ts) * .23); display: block; flex: none; }
+.t-price {
+  font-size: calc(var(--ts) * .135);
+  font-weight: 650;
+  color: var(--muted);
+  letter-spacing: -.03em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* 내가 산 상권 — 소유자 색으로 테두리·바탕·건물 착색 */
+.tile.owned {
+  border: 1px solid color-mix(in srgb, var(--o) 55%, #FFFFFF);
+  background: color-mix(in srgb, var(--o) 9%, #FFFFFF);
+}
+.tile.owned .t-name { color: color-mix(in srgb, var(--o) 60%, #191F28); }
+
+/* 플레이어 말 */
+.token {
+  flex: none;
+  width: calc(var(--ts) * .31);
+  height: calc(var(--ts) * .31);
+  border-radius: 50%;
+  background: #FFFFFF;
+  display: grid; place-items: center;
+  font-size: calc(var(--ts) * .195);
+  line-height: 1;
+  box-shadow: 0 0 0 1.5px var(--tc, #3182F6), 0 1px 2px rgba(25, 31, 40, .18);
+}
+
+/* ── 모서리 4칸 ── */
+.corner {
+  padding: 0 1px;
+  justify-content: center;
+  gap: calc(var(--ts) * .028);
+  border: 0;
+  text-align: center;
+}
+.corner::before { display: none; }
+.c-emoji { font-size: calc(var(--ts) * .33); line-height: 1.1; }
+.c-name { font-size: calc(var(--ts) * .185); font-weight: 800; letter-spacing: -.06em; line-height: 1.04; white-space: nowrap; }
+.c-sub { font-size: calc(var(--ts) * .13); font-weight: 700; line-height: 1; opacity: .62; letter-spacing: -.02em; white-space: nowrap; }
+
+.corner-start { background: linear-gradient(160deg, #FFEC85, #FFD43B); color: #4A3200; border-bottom-left-radius: calc(var(--bw) * .036); }
+.corner-overtime { background: linear-gradient(160deg, #3E446E, #232746); color: #FFFFFF; border-bottom-right-radius: calc(var(--bw) * .036); }
+.corner-overtime .c-sub { opacity: .78; }
+.corner-train { background: linear-gradient(160deg, #E4F3FF, #C1E2FF); color: #0B4A8F; border-top-left-radius: calc(var(--bw) * .036); }
+.corner-dinner { background: linear-gradient(160deg, #FFEBD6, #FFD2A5); color: #7A3B00; border-top-right-radius: calc(var(--bw) * .036); }
+
+/* ── 특수 칸 (복지 카드 ×4 · 세금 납부 ×2) ── */
+.special {
+  padding: calc(var(--ts) * .09) 1px;
+  justify-content: center;
+  gap: calc(var(--ts) * .045);
+  text-align: center;
+}
+.special::before { display: none; }
+.s-emoji { font-size: calc(var(--ts) * .29); line-height: 1.1; }
+.s-name { font-size: calc(var(--ts) * .165); font-weight: 800; letter-spacing: -.055em; line-height: 1.06; }
+.sp-card { background: #FFF6D4; border: 1px solid #F0DC96; color: #7A5A00; }
+.sp-tax { background: #FFEBE7; border: 1px solid #F5C6BF; color: #A3221A; }
+
+/* ── 중앙 영역 (7×7 내부) ── */
+.center {
+  grid-area: 2 / 2 / 9 / 9;
+  position: relative;
+  z-index: 1;
+  border-radius: calc(var(--bw) * .026);
+  border: 1.5px dashed #E4D6B2;
+  background:
+    radial-gradient(circle at 1px 1px, rgba(168, 142, 76, .16) 1.4px, transparent 0) 0 0 / calc(var(--bw) * .032) calc(var(--bw) * .032),
+    linear-gradient(180deg, #FFFDF5, #FFF4DC);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: calc(var(--bw) * .028);
+}
+
+/* ── 중앙 위젯 공용 (크기는 각 화면 CSS에서 조정) ── */
+.die { display: block; filter: drop-shadow(0 2px 0 #E2D8BE); }
+.roll-btn {
+  width: 100%;
+  border-radius: calc(var(--bw) * .028);
+  background: linear-gradient(180deg, #FFE36A 0%, #FFD43B 100%);
+  color: #4A3200;
+  font-weight: 850; letter-spacing: -.035em;
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  box-shadow: 0 3.5px 0 #E7B800, 0 6px 10px rgba(231, 184, 0, .25);
+  white-space: nowrap;
+}
+.roll-btn .em { line-height: 1; }
+.card-btn {
+  width: 100%;
+  border-radius: calc(var(--bw) * .022);
+  background: #FFFFFF; border: 1.5px solid #EADFC2;
+  color: #7A5A00;
+  font-weight: 800; letter-spacing: -.03em;
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+  white-space: nowrap;
+}
+.card-btn .cnt {
+  font-weight: 800;
+  background: #FFF0BF; color: #7A5A00; padding: 1px 5px; border-radius: 5px;
+}
+.log-m {
+  width: 100%;
+  background: rgba(255, 255, 255, .74);
+  border: 1px solid rgba(228, 214, 178, .8);
+  border-radius: calc(var(--bw) * .018);
+  padding: calc(var(--bw) * .012) calc(var(--bw) * .016);
+  display: flex; flex-direction: column; gap: 2px;
+  min-width: 0;
+}
+.log-line {
+  display: flex; align-items: center; gap: 4px;
+  font-size: calc(var(--bw) * .0255); font-weight: 650; color: var(--sub); letter-spacing: -.025em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.38;
+  min-width: 0;
+}
+.log-line .em { font-size: calc(var(--bw) * .028); line-height: 1; flex: none; }
+.log-line b { color: var(--ink); font-weight: 800; }

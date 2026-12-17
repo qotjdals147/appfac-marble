@@ -1,0 +1,55 @@
+@font-face {
+  font-family: 'Pretendard';
+  src: url('../fonts/PretendardVariable.woff2') format('woff2');
+  font-weight: 45 920;
+  font-style: normal;
+  font-display: block;
+}
+
+:root {
+  --ink: #191F28;
+  --sub: #4E5968;
+  --muted: #8B95A1;
+  --faint: #B0B8C1;
+  --line: #E5E8EB;
+  --line-soft: #EEF1F4;
+  --bg: #F2F4F7;
+  --card: #FFFFFF;
+  --blue: #3182F6;
+  --blue-dark: #1B64DA;
+  --blue-weak: #E8F3FF;
+  --yellow: #FFD43B;
+  --yellow-deep: #F5B300;
+  --red: #F04438;
+  --green: #12B76A;
+  --purple: #8B5CF6;
+  --orange: #FF7A1A;
+
+  --font: 'Pretendard', 'Noto Sans KR', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', sans-serif;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  font-family: var(--font);
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+input { font: inherit; color: inherit; }
+ul { list-style: none; }
+
+.logo { display: inline-flex; align-items: center; gap: 8px; }
+.logo-mark {
+  width: 34px; height: 34px; border-radius: 11px;
+  background: linear-gradient(140deg, #4A97FF 0%, #1B64DA 100%);
+  display: grid; place-items: center;
+  font-size: 19px; line-height: 1;
+  box-shadow: 0 4px 10px rgba(49, 130, 246, .28);
+}
+.logo-name { font-weight: 800; font-size: 19px; letter-spacing: -.035em; line-height: 1.1; }
+.logo-sub { font-size: 10.5px; font-weight: 500; color: var(--muted); letter-spacing: -.01em; margin-top: 1px; }

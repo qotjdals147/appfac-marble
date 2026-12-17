@@ -1,0 +1,77 @@
+# 앱팩마블 (appfac-marble)
+
+성수동·홍대부터 강남·판교, 해운대·서면, 제주 애월·중문까지 **한국 핫플 상권 32칸(9×9 테두리)** 을 돌며 상권을 매입·건설·인수하는 무료 웹 보드게임입니다.
+회원가입·결제 없음. AI 대전, 한 기기 다인용(2~4인), 초대 링크·QR 온라인 실시간 멀티(최대 4명)를 지원합니다.
+
+- 라이브: <https://appfac-marble.pages.dev/>
+- 저장소: <https://github.com/qotjdals147/appfac-marble>
+- 정적 사이트: 앱팩 공용 Cloudflare Pages 계정(`Simhyeonu8@gmail.com's Account`, `c65ecfe8b05ecf42274bc883750e1a9c`) — 프로젝트명 `appfac-marble` (직접 업로드 zip)
+- 실시간 서버: Cloudflare Worker **`appfac-marble-rt`** + Durable Objects(`MarbleRoom`, `MarbleLobby`, SQLite 백엔드, 무료 플랜)
+  → <https://appfac-marble-rt.simhyeonu8.workers.dev> (소스 `worker/`, `wrangler deploy`)
+- 애드센스: `comsensei147@gmail.com`(`pub-1889583966867923`) — 사이트 추가·검토 요청 2026-12-17
+- 서치콘솔: `comsensei147@gmail.com` — URL 접두어 속성 `https://appfac-marble.pages.dev/`, `google40c25099bad94a85.html` 소유권 확인, `sitemap.xml` 제출 2026-12-17
+
+## 게임 규칙 (요약)
+
+| 항목 | 내용 |
+| --- | --- |
+| 보드 | 9×9 테두리 32칸 — 모서리 4(월급날·야근지옥·회식비·고속열차) + 8색 상권 22 + 복지 카드 4 + 세금 2 |
+| 시작 자금 | ₩1,000만 |
+| 주사위 | 2개. 더블이면 한 번 더, 3연속 더블은 야근지옥행 |
+| 월급 | 월급날을 지나거나 도착하면 +₩200만 |
+| 매입 | 1단계 팝업 매대 = 가격의 50% (상권 가격 130~400만) |
+| 건설 | 2단계 직영 매장 +50% · 3단계 본사 타워 +100% (자기 차례에 내 상권 클릭) |
+| 통행료 | 1단계 20% · 2단계 32% · 3단계 50%, 같은 색 그룹 독점 시 2배 |
+| 인수 | 상대 상권을 자산가치 × 1.5로 인수 (소유자에게 지급, 단계 유지) |
+| 매각 | 자산가치 × 80%로 현금화 (부족하면 파산) |
+| 야근지옥 | 3턴 휴식 — 더블 굴리기 · 보석금 ₩50만 · 야근 면제권으로 탈출 |
+| 회식비 | 세금(현금의 10%, 최소 ₩50만)과 복지 카드로 쌓인 적립금을 수령 |
+| 고속열차 | 원하는 칸 하나로 워프 (도착 칸 효과 적용) |
+| 복지 카드 | 16종 덱 — 현금 ±, 야근/통행료 면제권, 야근지옥행, 월급날행, 상대와 주고받기 등 |
+| 클래식 | 마지막 1인 승리 |
+| 15턴 스피드전 | 전체 15턴 종료 시 총자산(현금+상권가치) 1위 승리 |
+| 3색 독점 승리 | 8색 그룹 중 3색 독점 즉시 승리 (파산도 탈락) |
+
+## 파일
+
+```
+index.html            로비 · 초대 첫 방문 · 대기실 · 게임 화면 (SPA) — 메타·JSON-LD·애드센스 슬롯 2곳
+css/common.css        Pretendard 로컬 폰트, 색 토큰 (시안 계승)
+css/board.css         9×9 32칸 보드 공용 스타일 (시안 계승)
+css/app.css           로비·대기실·게임(모바일 390×844 / PC 1440×900)·모달 반응형
+js/app.js             앱 로직 — 로비, WebSocket 온라인 방, 게임 렌더, 결정 모달, QR 초대
+js/rules.js           게임 규칙 엔진 (worker/src/rules.js 원본을 tools/sync_rules.py 로 복사)
+js/qr.js              초대 QR 생성기 (브라우저 안에서만 생성, 외부 호출 없음)
+worker/src/rules.js   규칙 엔진 원본 (브라우저·Worker 공용 ES 모듈)
+worker/src/index.js   Worker 라우트 + MarbleLobby / MarbleRoom Durable Object
+worker/wrangler.toml  Worker 배포 설정 (DO SQLite 마이그레이션 포함)
+privacy/ terms/       개인정보처리방침 · 이용약관
+tools/                e2e_local.py · e2e_online.py · make_og.py · sync_rules.py
+ads.txt robots.txt sitemap.xml google40c25099bad94a85.html _headers og.png
+```
+
+## 온라인 실시간 구조
+
+- Worker 라우트: `POST /api/create` → 방 코드(`AA-1234`) 발급 → `MarbleRoom` DO 초기화.
+  `WS /api/room?code=` → 방 DO(입장·행동·채팅), `WS /api/lobby` → `MarbleLobby` DO(공개방 목록 실시간).
+- 방 상태(게임 상태·채팅·참가자)는 방 DO 저장소에 보관하고, 변경 때마다 전원에게 전체 상태를 브로드캐스트한다.
+  마지막 활동 후 6시간이 지나면 알람으로 방을 정리한다(로비 목록에서도 제거).
+- 공개방·비밀번호 방은 로비 목록에 노출(비밀번호 방은 🔒 표시). 초대 전용 방은 목록에 노출하지 않는다.
+- 비밀번호 방도 링크(`/?r=코드`)·QR로 들어오면 비밀번호 없이 입장. 첫 방문자는 닉네임·아바타 선택 화면을 거쳐 자동 입장.
+- 로컬(AI 대전·한 기기 다인용)은 서버 없이 같은 `rules.js` 엔진을 브라우저에서 실행한다.
+- 브라우저는 `localhost` 면 `127.0.0.1:8787`(wrangler dev), 아니면 `https://appfac-marble-rt.simhyeonu8.workers.dev` 에 붙는다(`?api=` 로 덮어쓰기 가능).
+
+## 로컬 검증
+
+```bash
+# 두 서버를 띄운 상태에서
+LD_LIBRARY_PATH=/workspace/lib/usr/lib/x86_64-linux-gnu python3 tools/e2e_local.py    # 솔로 AI · 로컬 2인 · PC/모바일 레이아웃
+LD_LIBRARY_PATH=/workspace/lib/usr/lib/x86_64-linux-gnu python3 tools/e2e_online.py   # 온라인 3인 실시간 동기화 · 초대 · 비밀방 · 초대 전용
+```
+
+## 배포 메모
+
+- Worker: `cd worker && wrangler deploy` (Cloudflare API 토큰 필요 — 대시보드에서 임시 토큰을 만들어 볼트 `CF_API_TOKEN`으로 쓰고 배포 후 삭제)
+- Pages: `appfac-marble` 프로젝트를 대시보드 zip 직접 업로드로 배포(정적 파일만, `worker/`·`tools/`·README 제외)
+- `js/rules.js`를 고칠 때는 `worker/src/rules.js`를 고치고 `python3 tools/sync_rules.py` 실행
+- 애드센스 슬롯 2곳은 로비의 공개방 목록 아래와 게임 방법 안내 하단에 배치(게임 보드 화면에는 광고 없음). 미충전 슬롯은 자동 숨김.
