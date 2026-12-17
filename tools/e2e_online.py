@@ -60,11 +60,19 @@ def state(page):
 
 def drive_turn(page, max_iter=50):
     """현재 차례인 화면에서 그 턴을 끝까지 진행한다(온라인: 서버 응답 대기 포함)."""
+    first = state(page)
+    if not first or first['status'] != 'playing':
+        return first
+    start_pid = first['players'][first['turn']]['id']
+    start_tc = first['turnCount']
     for _ in range(max_iter):
         st = state(page)
         if not st or st['status'] != 'playing':
             return st
         cur = st['players'][st['turn']]
+        # 야근지옥 더블 실패 등으로 턴이 바로 넘어간 경우
+        if cur['id'] != start_pid or st['turnCount'] != start_tc:
+            return st
         ph = st['phase']
         if ph == 'idle':
             if cur.get('jail', 0) > 0 and page.locator('[data-act="jail_card"]:visible:not([disabled])').count():
@@ -250,12 +258,19 @@ def main():
             # 진행할 화면이 최신 상태를 받을 때까지 기다린다(동기화 레이스 방지)
             snap = json.dumps(st, sort_keys=True)
             wait_until(lambda: json.dumps(state(pg), sort_keys=True) == snap, timeout=4)
-            if st['phase'] == 'end':
-                pg.locator('[data-act="end_turn"]:visible:not([disabled])').first.click()
-                pg.wait_for_timeout(320)
-                st = state(A)
-            else:
-                st = drive_turn(pg)
+            try:
+                if st['phase'] == 'end':
+                    pg.locator('[data-act="end_turn"]:visible:not([disabled])').first.click()
+                    pg.wait_for_timeout(320)
+                    st = state(A)
+                else:
+                    st = drive_turn(pg)
+            except Exception as ex:
+                print('TURN DEBUG fail: cur=', cur_pid[-4:], 'stph=', st.get('phase'), 'stturn=', st.get('turn'), 'sttc=', st.get('turnCount'))
+                for nm, pgg in (('A', A), ('B', B), ('C', C)):
+                    ss = state(pgg)
+                    print(' ', nm, 'pid', pids[nm][-4:], 'turn', ss['turn'], 'ph', ss['phase'], 'tc', ss['turnCount'], 'cur', ss['players'][ss['turn']]['id'][-4:], 'rollbtns', pgg.locator('[data-act="roll"]:visible').count(), 'enabled', pgg.locator('[data-act="roll"]:visible:not([disabled])').count())
+                raise
             turn_log.append((before_turn, cur_pid[-4:], st.get('turnCount')))
             # 동기화 확인
             for other in (A, B, C):

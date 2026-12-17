@@ -167,7 +167,12 @@ export class MarbleLobby {
 
   list() {
     const now = Date.now();
-    const arr = Object.values(this.registry).filter((r) => r && now - (r.updatedAt || r.createdAt || 0) < ROOM_TTL_MS);
+    const arr = Object.values(this.registry).filter((r) => {
+      if (!r || now - (r.updatedAt || r.createdAt || 0) >= ROOM_TTL_MS) return false;
+      // 진행 중·종료된 방에 접속자가 아무도 없으면 목록에서 숨긴다(재접속하면 다시 노출)
+      if (r.status !== 'waiting' && !(r.connected > 0)) return false;
+      return true;
+    });
     arr.sort((a, b) => {
       const w = (a.status === 'waiting' ? 0 : 1) - (b.status === 'waiting' ? 0 : 1);
       if (w !== 0) return w;
@@ -391,6 +396,7 @@ export class MarbleRoom {
       await this.save();
       this.send(ws, { t: 'joined', you: pid });
       this.broadcast();
+      await this.notifyLobby();
       return;
     }
 
@@ -532,6 +538,7 @@ export class MarbleRoom {
     }
     await this.save();
     this.broadcast();
+    await this.notifyLobby();
   }
 
   async webSocketClose(ws) {
@@ -553,6 +560,7 @@ export class MarbleRoom {
       }
       await this.save();
       this.broadcast();
+      if (this.room.status !== 'waiting') await this.notifyLobby();
     }
   }
 

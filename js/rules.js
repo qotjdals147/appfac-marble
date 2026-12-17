@@ -860,6 +860,7 @@ export function roomSummary(room) {
     capacity: MAX_PLAYERS,
     hostName: (room.players.find((p) => p.id === room.hostId) || {}).name || '',
     avatars: room.players.map((p) => p.avatar).slice(0, 4),
+    connected: room.players.filter((p) => p.connected).length,
     createdAt: room.createdAt,
     updatedAt: room.updatedAt || room.createdAt,
   };
