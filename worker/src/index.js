@@ -7,11 +7,19 @@
 //   WS   /api/lobby                → 로비 방 목록 실시간 구독
 //   WS   /api/room?code=XX         → 게임 방 (입장 · 행동 · 채팅)
 import {
-  applyAction, createGame, MODES, AVATARS, REACTIONS, MAX_PLAYERS, PLAYER_COLORS, roomSummary,
+  applyAction, aiChooseAction, createGame, MODES, AVATARS, REACTIONS, MAX_PLAYERS, PLAYER_COLORS, roomSummary,
 } from './rules.js';
 
 const ROOM_TTL_MS = 6 * 60 * 60 * 1000; // 마지막 활동 후 6시간이면 방 정리
 const MAX_CHAT = 80;
+const AI_STEP_MS = 800;    // AI 차례 한 행동 사이 간격
+const AI_ROLL_WAIT = 1900; // AI 주사위 연출을 기다리는 간격
+
+const AI_PRESETS = [
+  { name: '지우', avatar: '🐶', aiType: 'aggressive' },
+  { name: '도윤', avatar: '🐱', aiType: 'balanced' },
+  { name: '서연', avatar: '🐻', aiType: 'collector' },
+];
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -245,6 +253,7 @@ export class MarbleRoom {
         status: 'waiting',
         hostId: null,
         players: [],
+        spectators: [],
         chat: [],
         game: null,
         createdAt: Date.now(),
@@ -270,15 +279,61 @@ export class MarbleRoom {
     return json({ ok: false, error: 'not_found' }, 404);
   }
 
-  async save() {
+  async save(aiDelay = 0) {
     if (!this.room) return;
     this.room.updatedAt = Date.now();
     await this.ctx.storage.put('room', this.room);
-    try { await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS); } catch (e) { /* ignore */ }
+    await this.armAlarm(aiDelay);
+  }
+
+  // 방 정리 알람(6시간)과 AI 차례 알람 중 더 이른 시각으로 거Ũ
+  async armAlarm(aiDelay = 0) {
+    if (!this.room) return;
+    let when = (this.room.updatedAt || Date.now()) + ROOM_TTL_MS;
+    const g = this.room.game;
+    if (this.room.status === 'playing' && g && g.status === 'playing') {
+      const cur = g.players[g.turn];
+      if (cur && cur.isAI) when = Math.min(when, Date.now() + (aiDelay || AI_STEP_MS));
+    }
+    try { await this.ctx.storage.setAlarm(when); } catch (e) { /* ignore */ }
   }
 
   async alarm() {
     if (!this.room) return;
+    const now = Date.now();
+    if (now - (this.room.updatedAt || 0) < ROOM_TTL_MS - 1000) {
+      // AI 차례 자동 진행
+      const g = this.room.game;
+      if (this.room.status === 'playing' && g && g.status === 'playing') {
+        const cur = g.players[g.turn];
+        if (cur && cur.isAI) {
+          let action = aiChooseAction(g, cur);
+          if (!action) {
+            // 안전판 — 알 수 없는 상태면 기본 동작으로 진행해 멈추지 않게 한다
+            if (g.phase === 'end') action = { type: 'end_turn' };
+            else if (g.phase === 'idle') action = { type: 'roll' };
+            else if (g.phase === 'buy') action = { type: 'pass' };
+            else if (g.phase === 'card') action = { type: 'card_ok' };
+          }
+          if (action) {
+            let res = applyAction(g, cur.id, action);
+            if (!res.ok) {
+              if (g.phase === 'end') applyAction(g, cur.id, { type: 'end_turn' });
+              else if (g.phase === 'idle') applyAction(g, cur.id, { type: 'roll' });
+              else if (g.phase === 'buy') applyAction(g, cur.id, { type: 'pass' });
+              else if (g.phase === 'card') applyAction(g, cur.id, { type: 'card_ok' });
+            }
+            if (g.status === 'finished') this.room.status = 'finished';
+            this.broadcast();
+            await this.save(action.type === 'roll' ? AI_ROLL_WAIT : AI_STEP_MS);
+            if (this.room.status === 'finished') await this.notifyLobby();
+            return;
+          }
+        }
+      }
+      await this.armAlarm();
+      return;
+    }
     const code = this.room.code;
     for (const ws of this.ctx.getWebSockets()) {
       try { ws.send(JSON.stringify({ t: 'closed', message: '오래 사용하지 않아 방이 정리되었어요.' })); } catch (e) { /* ignore */ }
@@ -301,6 +356,7 @@ export class MarbleRoom {
       status: r.status,
       hostId: r.hostId,
       players: r.players,
+      spectators: r.spectators || [],
       chat: r.chat,
       game: r.game,
       createdAt: r.createdAt,
@@ -360,12 +416,23 @@ export class MarbleRoom {
     const pid = this.wsPid(ws);
     if (!pid) { this.send(ws, { t: 'error', code: 'not_joined', message: '먼저 방에 입장해 주세요.' }); return; }
     const player = this.room.players.find((p) => p.id === pid);
-    if (!player) { this.send(ws, { t: 'error', code: 'kicked', message: '이 방에 참가되어 있지 않아요.' }); return; }
+    const spectator = !player && (this.room.spectators || []).find((s) => s.id === pid);
+    if (!player && !spectator) { this.send(ws, { t: 'error', code: 'kicked', message: '이 방에 참가되어 있지 않아요.' }); return; }
+
+    if (!player) {
+      // 관전자 — 채팅·리액션과 나가기만 가능
+      if (msg.t === 'chat') return this.handleChat(spectator, msg);
+      if (msg.t === 'leave') return this.handleSpectatorLeave(spectator);
+      this.send(ws, { t: 'toast', message: '관전 중에는 플레이할 수 없어요. 다음 판부터 참여할 수 있어요.' });
+      return;
+    }
 
     if (msg.t === 'chat') return this.handleChat(player, msg);
     if (msg.t === 'action') return this.handleAction(ws, player, msg);
     if (msg.t === 'start') return this.handleStart(ws, player);
     if (msg.t === 'restart') return this.handleRestart(ws, player);
+    if (msg.t === 'add_ai') return this.handleAddAi(ws, player);
+    if (msg.t === 'remove_ai') return this.handleRemoveAi(ws, player, msg);
     if (msg.t === 'leave') return this.handleLeave(ws, player);
     if (msg.t === 'rename') return this.handleRename(ws, player, msg);
   }
@@ -400,20 +467,32 @@ export class MarbleRoom {
       return;
     }
 
-    if (room.status !== 'waiting') {
-      this.send(ws, { t: 'error', code: 'started', message: '이미 시작한 방이에요. 새 방을 만들거나 다른 방에 입장해 주세요.' });
-      return;
-    }
-    if (room.players.length >= MAX_PLAYERS) {
-      this.send(ws, { t: 'error', code: 'full', message: '방이 가득 찼어요 (최대 4명).' });
-      return;
-    }
     if (room.visibility === 'password' && !fromLink) {
       const pw = String(msg.password || '').replace(/\D/g, '');
       if (pw !== room.password) {
         this.send(ws, { t: 'error', code: 'bad_password', message: '비밀번호가 맞지 않아요.' });
         return;
       }
+    }
+    // 이미 진행 중·종료된 방이면 관전자로 입장 (다음 판에서 플레이어로 합류)
+    if (room.status !== 'waiting') {
+      room.spectators = room.spectators || [];
+      const sp = room.spectators.find((s) => s.id === pid);
+      if (sp) {
+        sp.name = name; sp.avatar = avatar; sp.connected = true;
+      } else {
+        room.spectators.push({ id: pid, name, avatar, connected: true, joinedAt: Date.now() });
+      }
+      ws.serializeAttachment({ pid });
+      await this.save();
+      this.send(ws, { t: 'joined', you: pid, spectator: true });
+      this.broadcast();
+      await this.notifyLobby();
+      return;
+    }
+    if (room.players.length >= MAX_PLAYERS) {
+      this.send(ws, { t: 'error', code: 'full', message: '방이 가득 찼어요 (최대 4명).' });
+      return;
     }
     const seat = room.players.length;
     room.players.push({
@@ -425,6 +504,49 @@ export class MarbleRoom {
     ws.serializeAttachment({ pid });
     await this.save();
     this.send(ws, { t: 'joined', you: pid });
+    this.broadcast();
+    await this.notifyLobby();
+  }
+
+  async handleAddAi(ws, player) {
+    const room = this.room;
+    if (room.status !== 'waiting') { this.send(ws, { t: 'toast', message: '대기실에서만 AI를 추가할 수 있어요.' }); return; }
+    if (room.hostId !== player.id) { this.send(ws, { t: 'toast', message: '방장만 AI를 추가할 수 있어요.' }); return; }
+    if (room.players.length >= MAX_PLAYERS) { this.send(ws, { t: 'toast', message: '방이 가득 찼어요 (최대 4명).' }); return; }
+    const used = new Set(room.players.filter((p) => p.isAI).map((p) => p.aiType));
+    const preset = AI_PRESETS.find((a) => !used.has(a.aiType)) || AI_PRESETS[room.players.length % AI_PRESETS.length];
+    let n = 1;
+    while (room.players.some((p) => p.id === 'ai-' + n)) n++;
+    const seat = room.players.length;
+    room.players.push({
+      id: 'ai-' + n, name: preset.name, avatar: preset.avatar, seat,
+      color: PLAYER_COLORS[seat % PLAYER_COLORS.length],
+      connected: true, joinedAt: Date.now(), isAI: true, aiType: preset.aiType,
+    });
+    await this.save();
+    this.broadcast();
+    await this.notifyLobby();
+  }
+
+  async handleRemoveAi(ws, player, msg) {
+    const room = this.room;
+    if (room.status !== 'waiting') { this.send(ws, { t: 'toast', message: '대기실에서만 AI를 뺄 수 있어요.' }); return; }
+    if (room.hostId !== player.id) { this.send(ws, { t: 'toast', message: '방장만 AI를 뺄 수 있어요.' }); return; }
+    const ais = room.players.filter((p) => p.isAI);
+    if (!ais.length) { this.send(ws, { t: 'toast', message: '뺄 AI가 없어요.' }); return; }
+    const target = (msg && msg.id && ais.find((p) => p.id === msg.id)) || ais[ais.length - 1];
+    room.players = room.players.filter((p) => p.id !== target.id);
+    room.players.forEach((p, i) => { p.seat = i; p.color = PLAYER_COLORS[i % PLAYER_COLORS.length]; });
+    await this.save();
+    this.broadcast();
+    await this.notifyLobby();
+  }
+
+  async handleSpectatorLeave(spectator) {
+    const room = this.room;
+    if (!room || !room.spectators) return;
+    room.spectators = room.spectators.filter((s) => s.id !== spectator.id);
+    await this.save();
     this.broadcast();
     await this.notifyLobby();
   }
@@ -447,10 +569,12 @@ export class MarbleRoom {
     if (room.status !== 'waiting') { this.send(ws, { t: 'error', code: 'bad_state', message: '이미 시작했어요.' }); return; }
     if (room.hostId !== player.id) { this.send(ws, { t: 'error', code: 'not_host', message: '방장만 시작할 수 있어요.' }); return; }
     if (room.players.length < 2) { this.send(ws, { t: 'error', code: 'need_players', message: '2명 이상 모여야 시작할 수 있어요.' }); return; }
-    room.game = createGame(room.mode, room.players.map((p) => ({ id: p.id, name: p.name, avatar: p.avatar })));
+    room.game = createGame(room.mode, room.players.map((p) => ({
+      id: p.id, name: p.name, avatar: p.avatar, isAI: !!p.isAI, aiType: p.aiType || null,
+    })));
     room.status = 'playing';
     room.chat = [];
-    await this.save();
+    await this.save(AI_STEP_MS);
     this.broadcast();
     await this.notifyLobby();
   }
@@ -462,10 +586,25 @@ export class MarbleRoom {
     room.status = 'waiting';
     room.game = null;
     room.chat = [];
-    // 나간 사람 정리
+    // 나간 사람 정리 (AI 는 연결 상태로 유지)
     room.players = room.players.filter((p) => p.connected);
+    // 접속 중인 관전자를 빈 좌석에 자동 합류 (최대 4인)
+    const sps = (room.spectators || []).filter((s) => s.connected).sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+    const leftover = [];
+    for (const s of sps) {
+      if (room.players.length < MAX_PLAYERS) {
+        room.players.push({
+          id: s.id, name: s.name, avatar: s.avatar, seat: room.players.length,
+          color: PLAYER_COLORS[room.players.length % PLAYER_COLORS.length],
+          connected: true, joinedAt: Date.now(),
+        });
+      } else {
+        leftover.push(s);
+      }
+    }
+    room.spectators = leftover;
     room.players.forEach((p, i) => { p.seat = i; p.color = PLAYER_COLORS[i % PLAYER_COLORS.length]; });
-    if (!room.players.find((p) => p.id === room.hostId)) room.hostId = room.players[0] ? room.players[0].id : null;
+    if (!room.players.find((p) => p.id === room.hostId)) room.hostId = (room.players.find((p) => p.connected) || room.players[0] || {}).id || null;
     await this.save();
     this.broadcast();
     await this.notifyLobby();
@@ -483,7 +622,10 @@ export class MarbleRoom {
       return;
     }
     if (room.game.status === 'finished') room.status = 'finished';
-    await this.save();
+    const g = room.game;
+    const cur2 = g.players[g.turn];
+    const aiDelay = cur2 && cur2.isAI ? ((msg.action && msg.action.type === 'roll') ? AI_ROLL_WAIT : AI_STEP_MS) : 0;
+    await this.save(aiDelay);
     this.broadcast();
     if (room.status === 'finished') await this.notifyLobby();
   }
@@ -515,7 +657,7 @@ export class MarbleRoom {
     const idx = room.players.findIndex((p) => p.id === player.id);
     if (idx >= 0) room.players.splice(idx, 1);
     if (room.status === 'waiting') {
-      if (room.players.length === 0) {
+      if (room.players.filter((p) => !p.isAI).length === 0) {
         const code = room.code;
         await this.removeFromLobby(code);
         for (const other of this.ctx.getWebSockets()) { try { other.close(1000, 'closed'); } catch (e) { /* ignore */ } }
@@ -524,7 +666,7 @@ export class MarbleRoom {
         return;
       }
       room.players.forEach((p, i) => { p.seat = i; p.color = PLAYER_COLORS[i % PLAYER_COLORS.length]; });
-      if (room.hostId === player.id) room.hostId = (room.players.find((p) => p.connected) || room.players[0]).id;
+      if (room.hostId === player.id) room.hostId = (room.players.find((p) => p.connected && !p.isAI) || room.players.find((p) => !p.isAI) || room.players[0]).id;
       await this.save();
       this.broadcast();
       await this.notifyLobby();
@@ -558,6 +700,14 @@ export class MarbleRoom {
         const gp = this.room.game.players.find((x) => x.id === pid);
         if (gp) gp.connected = false;
       }
+      await this.save();
+      this.broadcast();
+      if (this.room.status !== 'waiting') await this.notifyLobby();
+      return;
+    }
+    const sp = (this.room.spectators || []).find((x) => x.id === pid);
+    if (sp) {
+      sp.connected = false;
       await this.save();
       this.broadcast();
       if (this.room.status !== 'waiting') await this.notifyLobby();

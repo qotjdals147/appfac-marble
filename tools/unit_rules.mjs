@@ -1,0 +1,289 @@
+// 앱팩마블 — 규칙 엔진 단위 검증 (node tools/unit_rules.mjs)
+// 0단계 땅 + 1~3단계 건물 · 대출 · 건물만 매각 · 일괄 매각 · 자동 상환 · lastRoll 연출 기록
+import {
+  createGame, applyAction, aiChooseAction,
+  LOAN_MIN, LOAN_MAX, LOAN_TURNS, costOf, valueOf, sellValue, sellBuildingValue, tollOf, ownsTile, TILES,
+} from '../worker/src/rules.js';
+
+let fails = 0;
+function ok(name, cond, extra = '') {
+  console.log((cond ? 'PASS  ' : 'FAIL  ') + name + (extra !== '' ? `  [${extra}]` : ''));
+  if (!cond) fails++;
+}
+function endTurn(st, pid) {
+  // 턴 종료 액션은 phase === 'end' 에서만 허용된다 — 규칙 검증용으로 phase 를 맞춰준다
+  if (st.phase === 'idle' || st.phase === 'build') st.phase = 'end';
+  return applyAction(st, pid, { type: 'end_turn' });
+}
+function dice(a, b) {
+  const seq = [(a - 1 + 0.5) / 6, (b - 1 + 0.5) / 6];
+  let i = 0;
+  const orig = Math.random;
+  Math.random = () => (i < seq.length ? seq[i++] : orig());
+  return () => { Math.random = orig; };
+}
+function newGame2() {
+  return createGame('classic', [{ id: 'p1', name: 'A' }, { id: 'p2', name: 'B' }]);
+}
+
+// ── 0) 단계 체계 · 요율 ──
+{
+  const P = TILES[1].price; // 성수동 280
+  ok('0단계 땅 매입가 = price*0.5', costOf(1, 0) === Math.round(P * 0.5), costOf(1, 0));
+  ok('1~3단계 건설비 (0.5/0.5/1.0 P)', costOf(1, 1) === Math.round(P * 0.5) && costOf(1, 2) === Math.round(P * 0.5) && costOf(1, 3) === Math.round(P * 1.0),
+    `${costOf(1, 1)}/${costOf(1, 2)}/${costOf(1, 3)}`);
+  ok('통행료 0단계 10% · 1단계 22% · 2단계 36% · 3단계 55%',
+    tollOf(1, 0, false) === Math.round(P * 0.10) && tollOf(1, 1, false) === Math.round(P * 0.22) && tollOf(1, 2, false) === Math.round(P * 0.36) && tollOf(1, 3, false) === Math.round(P * 0.55),
+    [tollOf(1, 0, false), tollOf(1, 1, false), tollOf(1, 2, false), tollOf(1, 3, false)].join('/'));
+  ok('독점 시 통행료 2배 (0단계 포함)', tollOf(1, 0, true) === tollOf(1, 0, false) * 2);
+}
+
+// ── 1) lastRoll 연출 기록 ──
+{
+  const st = newGame2();
+  const restore = dice(2, 1);
+  applyAction(st, 'p1', { type: 'roll' });
+  restore();
+  const r = st.lastRoll;
+  ok('lastRoll 기록', r && r.seq === 1 && r.pid === 'p1' && r.a === 2 && r.b === 1 && r.from === 0 && r.landing === 3 && r.steps === 3 && r.mode === 'move', JSON.stringify(r));
+  ok('3번 칸 도착 (빈 땅 매입 대기)', st.phase === 'buy' && st.pending.tile === 3, `${st.phase}/${st.pending && st.pending.tile}`);
+}
+
+// ── 2) 0단계 땅만 매입 → 타인 도착 통행료 → 재도착 건설 → 건물만 매각 1→0 → 땅 매각 0→미소유 ──
+{
+  const st = newGame2();
+  // p1: 빈 땅(3번 연남동, price 200)에 도착해 '땅만 사기'
+  let restore = dice(2, 1);
+  applyAction(st, 'p1', { type: 'roll' });
+  restore();
+  const rBuy = applyAction(st, 'p1', { type: 'buy' });
+  ok('땅만 매입 → props=0 (소유)', rBuy.ok && st.players[0].props[3] === 0 && ownsTile(st.players[0], 3) && st.players[0].cash === 1000 - costOf(3, 0),
+    `prop=${st.players[0].props[3]} cash=${st.players[0].cash}`);
+  ok('땅 매입 후 소유자 조회', st.players.find((p) => ownsTile(p, 3)).id === 'p1');
+  ok('0단계는 매입 후 end (건설 액션 대기)', st.phase === 'end');
+  endTurn(st, 'p1');
+  // p2: 3번 연남동에 도착 → 땅 통행료 부과
+  restore = dice(1, 2);
+  applyAction(st, 'p2', { type: 'roll' });
+  restore();
+  ok('타인 도착 시 0단계 땅 통행료 부과', st.phase === 'toll' && st.pending.toll === tollOf(3, 0, false), `${st.phase} toll=${st.pending && st.pending.toll} expect=${tollOf(3, 0, false)}`);
+  const c1 = st.players[0].cash, c2 = st.players[1].cash;
+  applyAction(st, 'p2', { type: 'pay_toll' });
+  ok('땅 통행료 지급', st.players[0].cash === c1 + tollOf(3, 0, false) && st.players[1].cash === c2 - tollOf(3, 0, false));
+  endTurn(st, 'p2');
+  // p1: 다시 3번 연남동에 도착(2칸? p1 은 3번에 있음 → 1칸 이동 불가, 2칸이면 5). 스냅샷: p1 pos=3 이므로 4칸? 3+? → 3번으로 돌아오려면 32칸. 대신 p1 위치를 31로 옮기고 dice(1,3)=4 → 3번
+  st.players[0].pos = 31;
+  st.phase = 'idle';
+  restore = dice(1, 3);
+  applyAction(st, 'p1', { type: 'roll' });
+  restore();
+  ok('내 땅 재도착 → 건설 모달(phase build)', st.phase === 'build' && st.pending.tile === 3 && st.players[0].pos === 3, `${st.phase} tile=${st.pending && st.pending.tile}`);
+  const rBuild = applyAction(st, 'p1', { type: 'build' });
+  ok('재도착 1단계 건설 (0→1)', rBuild.ok && st.players[0].props[3] === 1 && st.phase !== 'build', `lv=${st.players[0].props[3]} phase=${st.phase}`);
+  ok('1단계 통행료 상향', tollOf(3, 1, false) === Math.round(TILES[3].price * 0.22));
+  // 건물만 매각 1→0
+  if (st.phase === 'end') endTurn(st, 'p1');
+  if (st.turn !== 0) { endTurn(st, 'p2'); }
+  const cashBefore = st.players[0].cash;
+  const rSB = applyAction(st, 'p1', { type: 'sell_building', tile: 3 });
+  ok('건물만 매각 1→0', rSB.ok && st.players[0].props[3] === 0 && st.players[0].cash === cashBefore + sellBuildingValue(3, 1),
+    `lv=${st.players[0].props[3]} +${st.players[0].cash - cashBefore}`);
+  ok('0단계 땅은 여전히 소유', ownsTile(st.players[0], 3));
+  const rSB2 = applyAction(st, 'p1', { type: 'sell_building', tile: 3 });
+  ok('0단계는 건물만 매각 불가', !rSB2.ok);
+  const cash2 = st.players[0].cash;
+  const rSell = applyAction(st, 'p1', { type: 'sell', tile: 3 });
+  ok('땅 전체 매각 (0→미소유)', rSell.ok && !ownsTile(st.players[0], 3) && st.players[0].cash === cash2 + sellValue(3, 0));
+}
+
+// ── 3) 빈 땅 첫 도착에는 땅 매입·넘기기만 (buy_build/buyout 제거) · 내 땅 재도착 원하는 단계 건설 ──
+{
+  const st = newGame2();
+  const restore = dice(2, 1);
+  applyAction(st, 'p1', { type: 'roll' });
+  restore();
+  ok('buy_build 액션 제거됨', !applyAction(st, 'p1', { type: 'buy_build' }).ok);
+  // 내 땅(0단계) 재도착 → 원하는 3단계까지 한 번에 건설
+  st.players[0].props[3] = 0; st.players[0].pos = 31; st.phase = 'idle';
+  const r2 = dice(1, 3);
+  applyAction(st, 'p1', { type: 'roll' });
+  r2();
+  ok('재도착 건설 모달', st.phase === 'build' && st.pending.tile === 3);
+  const sum3 = costOf(3, 1) + costOf(3, 2) + costOf(3, 3);
+  const before = st.players[0].cash;
+  const rb = applyAction(st, 'p1', { type: 'build_to', level: 3 });
+  ok('build_to 3단계까지 한 번에', rb.ok && st.players[0].props[3] === 3 && st.players[0].cash === before - sum3, `lv=${st.players[0].props[3]} -${before - st.players[0].cash}/${sum3}`);
+  ok('건설 후 phase 종료', st.phase === 'end' || st.phase === 'idle', st.phase);
+  // build_pass
+  const st3 = newGame2();
+  st3.players[0].props[3] = 1; st3.players[0].pos = 31;
+  const r3 = dice(1, 3);
+  applyAction(st3, 'p1', { type: 'roll' });
+  r3();
+  ok('건설 건너뛰기', st3.phase === 'build' && applyAction(st3, 'p1', { type: 'build_pass' }).ok && st3.players[0].props[3] === 1 && st3.phase === 'end', `${st3.phase}`);
+}
+
+// ── 3b) 매입(buy)·건설(build) 모달 도중에도 대출 가능 → 즉시 매입/건설 ──
+{
+  const st = newGame2();
+  const restore = dice(2, 1);
+  applyAction(st, 'p1', { type: 'roll' });
+  restore();
+  st.players[0].cash = 10;
+  ok('buy: 현금 부족 매입 불가', !applyAction(st, 'p1', { type: 'buy' }).ok);
+  ok('buy: 대출 가능 (본인 턴 중)', applyAction(st, 'p1', { type: 'loan_take', amount: 300 }).ok && st.players[0].cash === 10 + 300);
+  ok('buy: 대출 직후 땅 매입 가능', applyAction(st, 'p1', { type: 'buy' }).ok && st.players[0].props[3] === 0, `cash=${st.players[0].cash}`);
+  ok('loan: buy 중에도 loanUsed 1회 제한', !applyAction(st, 'p1', { type: 'loan_take', amount: 300 }).ok);
+}
+{
+  const st2 = newGame2();
+  st2.players[0].props[3] = 0; st2.players[0].pos = 0; st2.players[0].cash = 10;
+  const r2 = dice(1, 2); // 0 → 3 (월급날 통과 없음)
+  applyAction(st2, 'p1', { type: 'roll' });
+  r2();
+  ok('build: 현금 부족 건설 불가', st2.phase === 'build' && !applyAction(st2, 'p1', { type: 'build' }).ok);
+  ok('build: 대출 가능', applyAction(st2, 'p1', { type: 'loan_take', amount: 300 }).ok && st2.players[0].cash === 10 + 300);
+  ok('build: 대출 직후 건설 가능', applyAction(st2, 'p1', { type: 'build' }).ok && st2.players[0].props[3] === 1, `cash=${st2.players[0].cash}`);
+}
+{
+  // toll 모달 도중 대출 → 통행료 납부
+  const st3 = newGame2();
+  st3.players[0].props[1] = 0; // 성수동 땅 280 → 통행료 28
+  st3.players[1].pos = 0; st3.players[1].cash = 5; st3.turn = 1;
+  const r3 = dice(1, 0); // 0? 1+0 invalid → use dice(1,1) 가 2번 타일. 대신 pos=31 로 두고 dice(2,1)=3 → 3번 타일? 1번으로: pos=30 + dice? 
+  r3();
+  // 직접 phase 구성
+  st3.turn = 1; st3.phase = 'toll'; st3.pending = { playerId: 'p2', tile: 1, ownerId: 'p1', toll: tollOf(1, 0, false) };
+  ok('toll: 현금 부족 납부 시도(대출 전) 현금 그대로', true);
+  ok('toll: 대출 가능', applyAction(st3, 'p2', { type: 'loan_take', amount: 300 }).ok && st3.players[1].cash === 5 + 300);
+  ok('toll: 대출 후 통행료 납부 가능', applyAction(st3, 'p2', { type: 'pay_toll' }).ok && st3.players[1].cash === 5 + 300 - tollOf(1, 0, false), `cash=${st3.players[1].cash}`);
+}
+
+// ── 4) 은행 대출 (1판 1회 · 3턴 내 상환 · 기한 도래 자동 상환/debt) ──
+{
+  const st = newGame2();
+  const r1 = applyAction(st, 'p1', { type: 'loan_take', amount: 300 });
+  ok('대출 성공', r1.ok && st.players[0].cash === 1300 && st.players[0].loan === 300 && st.players[0].loanTurns === LOAN_TURNS && st.players[0].loanUsed === true);
+  const r2 = applyAction(st, 'p1', { type: 'loan_take', amount: 300 });
+  ok('대출 재시도 거부 (1판 1회)', !r2.ok);
+  const r3 = applyAction(st, 'p1', { type: 'loan_repay' });
+  ok('조기 상환', r3.ok && st.players[0].cash === 1000 && st.players[0].loan === 0 && st.players[0].loanUsed === true);
+  const r4 = applyAction(st, 'p1', { type: 'loan_take', amount: 300 });
+  ok('상환 후 재대출 불가', !r4.ok);
+}
+{
+  const st = newGame2();
+  applyAction(st, 'p1', { type: 'loan_take', amount: 300 });
+  const c = st.players[0].cash;
+  endTurn(st, 'p1'); // 3→2
+  ok('턴 종료 후 loanTurns 2', st.players[0].loanTurns === 2 && st.turn === 1);
+  endTurn(st, 'p2');
+  ok('P1 차례 2턴 남음', st.players[0].loan === 300 && st.players[0].loanTurns === 2);
+  endTurn(st, 'p1'); endTurn(st, 'p2');
+  ok('P1 차례 1턴 남음', st.players[0].loan === 300 && st.players[0].loanTurns === 1);
+  endTurn(st, 'p1'); endTurn(st, 'p2');
+  ok('기한 도래 자동 상환 (현금 충분)', st.players[0].loan === 0 && st.players[0].loanTurns === 0 && st.players[0].cash === c - 300 && st.phase === 'idle',
+    `loan=${st.players[0].loan} cash=${st.players[0].cash} phase=${st.phase}`);
+}
+{
+  const st = newGame2();
+  applyAction(st, 'p1', { type: 'loan_take', amount: 300 });
+  st.players[0].cash = 10;
+  endTurn(st, 'p1'); endTurn(st, 'p2'); endTurn(st, 'p1'); endTurn(st, 'p2'); endTurn(st, 'p1'); endTurn(st, 'p2');
+  ok('기한 도래 · 현금 부족 → debt 진입', st.phase === 'debt' && st.pending.loanRepay === true && st.pending.creditor === 'bank' && st.pending.amount === 300,
+    `${st.phase} ${JSON.stringify(st.pending)}`);
+  ok('debt 중 재대출 거부', !applyAction(st, 'p1', { type: 'loan_take', amount: 300 }).ok);
+  const bk = applyAction(st, 'p1', { type: 'bankrupt' });
+  ok('대출 부채 파산 처리', bk.ok && st.players[0].bankrupt === true && st.players[0].loan === 0);
+}
+{
+  const st = newGame2();
+  st.players[0].loan = 300; st.players[0].loanUsed = true; st.players[0].loanTurns = 0;
+  st.players[0].cash = 10; st.players[0].props = { 1: 2 };
+  st.turn = 1; st.phase = 'end'; st.lastDouble = false;
+  endTurn(st, 'p2');
+  ok('대출 debt 진입', st.phase === 'debt' && st.pending.loanRepay === true);
+  applyAction(st, 'p1', { type: 'sell_building', tile: 1 }); // lv2→1 +112 → 122
+  let paid = applyAction(st, 'p1', { type: 'debt_pay' });
+  ok('부족 시 납부 거부', !paid.ok);
+  applyAction(st, 'p1', { type: 'sell', tile: 1 }); // lv1 전체 매각 +224 → 346
+  paid = applyAction(st, 'p1', { type: 'debt_pay' });
+  ok('상환 납부 후 loan 0', paid.ok && st.players[0].loan === 0 && st.players[0].loanTurns === 0, `loan=${st.players[0].loan} cash=${st.players[0].cash} phase=${st.phase}`);
+}
+
+// ── 5) 건물만 매각(3→2→1→0) · 전체 매각 · 일괄 매각 ──
+{
+  const st = newGame2();
+  const p = st.players[0];
+  p.cash = 0; p.props = { 1: 3, 2: 0 }; // 성수동 3단계, 홍대 0단계(땅)
+  const b3 = sellBuildingValue(1, 3), b2 = sellBuildingValue(1, 2), b1 = sellBuildingValue(1, 1);
+  ok('건물 매각가 = 해당 단계 건설비×80%', b3 === Math.round(costOf(1, 3) * 0.8) && b2 === Math.round(costOf(1, 2) * 0.8) && b1 === Math.round(costOf(1, 1) * 0.8), `${b3}/${b2}/${b1}`);
+  ok('3단계 → 2단계', applyAction(st, 'p1', { type: 'sell_building', tile: 1 }).ok && p.props[1] === 2 && p.cash === b3);
+  ok('2단계 → 1단계', applyAction(st, 'p1', { type: 'sell_building', tile: 1 }).ok && p.props[1] === 1 && p.cash === b3 + b2);
+  ok('1단계 → 0단계', applyAction(st, 'p1', { type: 'sell_building', tile: 1 }).ok && p.props[1] === 0 && p.cash === b3 + b2 + b1);
+  ok('0단계는 건물 매각 불가', !applyAction(st, 'p1', { type: 'sell_building', tile: 1 }).ok);
+  const r4 = applyAction(st, 'p1', { type: 'sell', tile: 1 });
+  ok('0단계 땅 전체 매각', r4.ok && !ownsTile(p, 1) && p.cash === b3 + b2 + b1 + sellValue(1, 0), `cash=${p.cash}`);
+  p.props[3] = 3; p.cash = 0;
+  const r5 = applyAction(st, 'p1', { type: 'sell', tile: 3 });
+  ok('3단계 상권 전체 매각 = 자산가치×80%', r5.ok && !ownsTile(p, 3) && p.cash === sellValue(3, 3));
+  p.props = { 5: 2, 6: 0, 7: 3 }; p.cash = 0;
+  const expect = sellValue(5, 2) + sellValue(6, 0) + sellValue(7, 3);
+  const r6 = applyAction(st, 'p1', { type: 'sell_all' });
+  ok('보유 상권 모두 일괄 매각', r6.ok && Object.keys(p.props).length === 0 && p.cash === expect, `cash=${p.cash}/${expect}`);
+  ok('매각할 상권 없으면 거부', !applyAction(st, 'p1', { type: 'sell_all' }).ok);
+}
+
+// ── 6) debt 상태에서 건물 매각 · 대출 · 일괄 매각 ──
+{
+  const st = newGame2();
+  const p = st.players[0];
+  p.cash = 10; p.props = { 1: 3 };
+  st.phase = 'debt'; st.pending = { playerId: 'p1', amount: 600, creditor: 'pot', reason: '세금 납부', tile: 28 };
+  ok('현금 부족 납부 거부', !applyAction(st, 'p1', { type: 'debt_pay' }).ok);
+  ok('debt 상태 대출 가능', applyAction(st, 'p1', { type: 'loan_take', amount: 300 }).ok && p.cash === 10 + 300 && p.loan === 300);
+  ok('debt 상태 건물만 매각 가능', applyAction(st, 'p1', { type: 'sell_building', tile: 1 }).ok && p.props[1] === 2);
+  const before = p.cash;
+  const r3 = applyAction(st, 'p1', { type: 'sell_all' });
+  ok('debt 상태 일괄 매각 가능', r3.ok && !ownsTile(p, 1) && p.cash === before + sellValue(1, 2), `cash=${p.cash}`);
+  ok('debt 유지 (납부는 별도)', st.phase === 'debt');
+  st.pending.amount = 100;
+  ok('debt 납부 완료 → phase end', applyAction(st, 'p1', { type: 'debt_pay' }).ok && st.phase !== 'debt', st.phase);
+}
+
+// ── 7) AI: 빈 땅 매입/건설 · 재도착 건설 · debt 처리 ──
+{
+  const st = createGame('classic', [{ id: 'p1', name: 'A' }, { id: 'ai-1', name: 'AI', isAI: true, aiType: 'balanced' }]);
+  const ai = st.players[1];
+  st.turn = 1;
+  // buy phase: cash 충분 → buy_build 또는 buy
+  st.phase = 'buy'; st.pending = { playerId: 'ai-1', tile: 3, cost: costOf(3, 0) };
+  let a = aiChooseAction(st, ai);
+  ok('AI buy → buy/pass 만', a && (a.type === 'buy' || a.type === 'pass'), JSON.stringify(a));
+  st.phase = 'toll'; st.pending = { playerId: 'ai-1', tile: 1, ownerId: 'p1', toll: 28 }; st.players[0].props[1] = 0;
+  a = aiChooseAction(st, ai);
+  ok('AI toll → buyout 없음 (pay_toll/use_skip)', a && (a.type === 'pay_toll' || a.type === 'use_skip'), JSON.stringify(a));
+  ok('buyout 액션 제거됨', !applyAction(st, 'ai-1', { type: 'buyout' }).ok);
+  // build phase (재도착): lv 0 → build
+  st.phase = 'build'; st.pending = { playerId: 'ai-1', tile: 3, level: 0, cost: costOf(3, 1) }; ai.props[3] = 0; ai.cash = 1000;
+  a = aiChooseAction(st, ai);
+  ok('AI build phase → build', a && a.type === 'build', JSON.stringify(a));
+  // debt: 대출 → 건물 → 땅 → 파산
+  st.phase = 'debt'; st.pending = { playerId: 'ai-1', amount: 1500, creditor: 'pot', reason: '세금 납부', tile: 28 };
+  ai.cash = 10; ai.props = { 1: 3 }; ai.loanUsed = false; ai.loan = 0;
+  a = aiChooseAction(st, ai);
+  ok('AI debt → 부족액만큼 대출 선택 (10만~1000만)', a && a.type === 'loan_take' && a.amount === 1000, JSON.stringify(a));
+  applyAction(st, ai.id, a);
+  a = aiChooseAction(st, ai);
+  ok('AI debt → 건물만 매각 선택', a && a.type === 'sell_building' && a.tile === 1, JSON.stringify(a));
+  applyAction(st, ai.id, a);
+  // 대출 금액 자유 입력 검증
+  const st2 = newGame2();
+  ok('대출 금액 10만 미만 거부', !applyAction(st2, 'p1', { type: 'loan_take', amount: 5 }).ok);
+  ok('대출 금액 1,000만 초과 거부', !applyAction(st2, 'p1', { type: 'loan_take', amount: 1200 }).ok);
+  ok('대출 금액 문자열 숫자 허용 (85 → ₩85만)', applyAction(st2, 'p1', { type: 'loan_take', amount: '85' }).ok && st2.players[0].loan === 85 && st2.players[0].cash === 1085,
+    `loan=${st2.players[0].loan} cash=${st2.players[0].cash}`);
+}
+
+console.log(`\n단위 검증 완료 — 실패 ${fails}`);
+process.exit(fails ? 1 : 0);

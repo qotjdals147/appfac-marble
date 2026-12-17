@@ -7,7 +7,10 @@ export const SALARY = 200;        // 월급날 통과·도착
 export const JAIL_FINE = 50;      // 야근지옥 보석금
 export const JAIL_TURNS = 3;      // 야근지옥 기본 휴식 턴
 export const SELL_RATE = 0.8;     // 매각 환급률 (자산가치 기준)
-export const BUYOUT_MULT = 1.5;   // 인수 가격 = 자산가치 × 1.5
+export const LOAN_MIN = 10;       // 은행 대출 최소 금액 (만원)
+export const LOAN_MAX = 1000;     // 은행 대출 최대 금액 (만원)
+export const LOAN_DEFAULT = 200;  // 여유 있을 때 기본 제안 금액 (만원)
+export const LOAN_TURNS = 3;      // 대출 상환 기한 (본인 턴 기준)
 export const MAX_PLAYERS = 4;
 export const SPEED_TURNS = 15;
 export const THREE_COLOR_GOAL = 3;
@@ -71,10 +74,12 @@ if (TILES.length !== TILE_COUNT) throw new Error('TILES length');
 export const GROUP_TILES = {};
 for (const g of GROUP_ORDER) GROUP_TILES[g] = TILES.filter((t) => t.g === g).map((t) => t.i);
 
-export const LEVEL_NAMES = ['', '팝업 매대', '직영 매장', '본사 타워'];
-export const TOLL_RATE = [0, 0.20, 0.32, 0.50];
-export const VALUE_MULT = [0, 1.0, 1.5, 2.0];
-export const BUILD_MULT = [0, 0.5, 0.5, 1.0]; // 1단계 매입 0.5P, 2단계 0.5P, 3단계 1.0P
+// 0단계 = 상권 땅만 소유(건물 없음), 1~3단계 = 건물 단계
+export const LEVEL_NAMES = ['땅', '팝업 매대', '직영 매장', '본사 타워'];
+export const TOLL_RATE = [0.10, 0.22, 0.36, 0.55];   // 0단계 땅 10% → 1단계 22% → 2단계 36% → 3단계 55%
+export const VALUE_MULT = [0.5, 1.0, 1.5, 2.5];        // 누적 투자액 기준 자산가치
+// BUILD_MULT[level] = 그 단계로 만들 때 드는 비용 배수 (0단계 땅 매입 0.5P, 1·2단계 각 0.5P, 3단계 1.0P)
+export const BUILD_MULT = [0.5, 0.5, 0.5, 1.0];
 
 export const MODES = {
   classic: { id: 'classic', name: '클래식 오리지널', short: '클래식 오리지널', desc: '끝까지 남는 1인 승리', icon: '🏙️' },
@@ -127,8 +132,14 @@ export function tollOf(tileIdx, level, monopoly) {
 export function sellValue(tileIdx, level) {
   return Math.round(valueOf(tileIdx, level) * SELL_RATE);
 }
-export function buyoutCost(tileIdx, level) {
-  return Math.round(valueOf(tileIdx, level) * BUYOUT_MULT);
+// 건물만 1단계 내릴 때(3→2, 2→1, 1→0) 환급액 — 해당 단계 건설비 × 80%
+export function sellBuildingValue(tileIdx, level) {
+  if (level < 1) return 0;
+  return Math.round(costOf(tileIdx, level) * SELL_RATE);
+}
+// 단계값 0도 '소유' 이므로 truthy 대신 반드시 이 함수로 확인한다
+export function ownsTile(player, tileIdx) {
+  return !!(player && player.props && Object.prototype.hasOwnProperty.call(player.props, tileIdx));
 }
 export function won(n) {
   return '₩' + Math.abs(Math.round(n)).toLocaleString('ko-KR') + '만';
@@ -211,6 +222,8 @@ export function createGame(mode, players) {
     turn: 0,
     turnCount: 1,
     dice: null,
+    rollSeq: 0,
+    lastRoll: null,
     lastDouble: false,
     doublesStreak: 0,
     phase: 'idle',
@@ -229,6 +242,9 @@ export function createGame(mode, players) {
       jail: 0,
       releaseCards: 0,
       skipToll: 0,
+      loan: 0,
+      loanTurns: 0,
+      loanUsed: false,
       props: {},
       bankrupt: false,
       connected: true,
@@ -299,6 +315,8 @@ function finishTurn(state) {
     endByAssets(state);
     return;
   }
+  const prevP = state.players[state.turn];
+  if (prevP && prevP.loan > 0) prevP.loanTurns = Math.max(0, (prevP.loanTurns || 0) - 1);
   const n = state.players.length;
   let idx = state.turn;
   let found = false;
@@ -316,6 +334,18 @@ function finishTurn(state) {
   state.phase = 'idle';
   const np = state.players[idx];
   if (np.jail > 0) addLog(state, '🌙', np.name, `야근지옥 (남은 휴식 ${np.jail}턴)`);
+  // 은행 대출 상환 기한 도래 — 본인 턴 시작 시 자동 상환, 부족하면 debt 진입
+  if (np.loan > 0 && (np.loanTurns || 0) <= 0) {
+    if (np.cash >= np.loan) {
+      np.cash -= np.loan;
+      addLog(state, '🏦', np.name, '은행 대출 자동 상환', -np.loan);
+      np.loan = 0;
+      np.loanTurns = 0;
+    } else {
+      enterDebt(state, np, np.loan, 'bank', '대출 상환');
+      if (state.pending) state.pending.loanRepay = true;
+    }
+  }
 }
 
 function endByAssets(state) {
@@ -387,6 +417,8 @@ function declareBankrupt(state, p, creditor) {
   p.releaseCards = 0;
   p.skipToll = 0;
   p.jail = 0;
+  p.loan = 0;
+  p.loanTurns = 0;
   if (checkLastStanding(state)) return;
   if (c && checkThreeColor(state, c)) return;
 }
@@ -435,16 +467,19 @@ function resolveLanding(state, p) {
   if (t.kind === 'prop') {
     const owner = tileOwner(state, p.pos);
     if (!owner) {
-      const cost = costOf(p.pos, 1);
-      if (p.cash >= cost) {
-        state.phase = 'buy';
-        state.pending = { playerId: p.id, tile: p.pos, cost };
+      // 빈 땅이면 항상 매입 선택 모달 — 현금이 모자라면 모달 안에서 은행 대출로 충당할 수 있다
+      const cost = costOf(p.pos, 0); // 0단계 땅 매입가
+      state.phase = 'buy';
+      state.pending = { playerId: p.id, tile: p.pos, cost };
+    } else if (owner.id === p.id) {
+      const lv = owner.props[p.pos];
+      if (lv < 3) {
+        // 내 땅·상권에 다시 도착 — 다음 단계 건설 모달
+        state.phase = 'build';
+        state.pending = { playerId: p.id, tile: p.pos, level: lv, cost: costOf(p.pos, lv + 1) };
       } else {
-        addLog(state, '💸', p.name, `${t.name} — 현금 부족으로 매입 불가`);
         afterResolve(state);
       }
-    } else if (owner.id === p.id) {
-      afterResolve(state);
     } else {
       const lv = owner.props[p.pos];
       const mono = ownsGroup(state, owner, t.g);
@@ -535,13 +570,19 @@ export function applyAction(state, actorId, action) {
       if (phase !== 'idle') return fail('지금은 주사위를 굴릴 수 없습니다');
       const a = 1 + Math.floor(Math.random() * 6);
       const b = 1 + Math.floor(Math.random() * 6);
+      const from = p.pos;
       state.dice = [a, b];
+      const seq = (state.rollSeq || 0) + 1;
+      state.rollSeq = seq;
+      // 연출용 기록 — 클라이언트가 주사위·1칸 이동 애니메이션을 재생한다
+      const rec = { seq, pid: p.id, a, b, from, double: a === b, turnCount: state.turnCount };
       if (p.jail > 0) {
         if (a === b) {
           p.jail = 0;
           state.doublesStreak = 0;
           state.lastDouble = false;
           addLog(state, '🎲', p.name, `더블 ${a}+${b}로 야근지옥 탈출! ${a + b}칸 이동`);
+          rec.mode = 'move'; rec.steps = a + b; rec.landing = (from + a + b) % TILE_COUNT; rec.escaped = true;
           moveBy(state, p, a + b);
           resolveLanding(state, p);
         } else {
@@ -550,8 +591,11 @@ export function applyAction(state, actorId, action) {
           state.doublesStreak = 0;
           addLog(state, '🌙', p.name, `야근지옥 더블 실패 (${a}+${b}) · 남은 휴식 ${p.jail}턴`);
           if (p.jail <= 0) addLog(state, '🌅', p.name, '야근지옥에서 풀려났습니다');
+          rec.mode = 'stay'; rec.steps = 0; rec.landing = from;
           finishTurn(state);
         }
+        rec.to = p.pos;
+        state.lastRoll = rec;
         return done();
       }
       if (a === b) { state.doublesStreak++; state.lastDouble = true; }
@@ -561,11 +605,16 @@ export function applyAction(state, actorId, action) {
         sendToJail(state, p);
         state.phase = 'end';
         state.pending = null;
+        rec.mode = 'jail'; rec.steps = 0; rec.landing = from; rec.to = p.pos;
+        state.lastRoll = rec;
         return done();
       }
       addLog(state, '🎲', p.name, `주사위 ${a}+${b}=${a + b} → ${a + b}칸 이동`);
+      rec.mode = 'move'; rec.steps = a + b; rec.landing = (from + a + b) % TILE_COUNT;
       moveBy(state, p, a + b);
       resolveLanding(state, p);
+      rec.to = p.pos;
+      state.lastRoll = rec;
       return done();
     }
 
@@ -587,13 +636,14 @@ export function applyAction(state, actorId, action) {
     }
 
     case 'buy': {
+      // 땅만 매입 → 0단계(소유, 건물 없음)
       if (phase !== 'buy' || !state.pending || state.pending.playerId !== p.id) return fail('지금은 매입할 수 없습니다');
       const tile = state.pending.tile;
-      const cost = costOf(tile, 1);
+      const cost = costOf(tile, 0);
       if (p.cash < cost) return fail('현금이 부족합니다');
       p.cash -= cost;
-      p.props[tile] = 1;
-      addLog(state, '🏪', p.name, `${TILES[tile].name} 팝업 매대 오픈`, -cost);
+      p.props[tile] = 0;
+      addLog(state, '🏞️', p.name, `${TILES[tile].name} 땅 매입`, -cost);
       if (!checkThreeColor(state, p)) afterResolve(state);
       return done();
     }
@@ -630,22 +680,6 @@ export function applyAction(state, actorId, action) {
       }
       return done();
     }
-    case 'buyout': {
-      if (phase !== 'toll' || !state.pending || state.pending.playerId !== p.id) return fail('지금은 인수할 수 없습니다');
-      const tile = state.pending.tile;
-      const owner = tileOwner(state, tile);
-      if (!owner || owner.id === p.id) return fail('인수할 상권이 없습니다');
-      const lv = owner.props[tile];
-      const cost = buyoutCost(tile, lv);
-      if (p.cash < cost) return fail('현금이 부족합니다');
-      p.cash -= cost;
-      owner.cash += cost;
-      p.props[tile] = lv;
-      delete owner.props[tile];
-      addLog(state, '🤝', p.name, `${owner.name}의 ${TILES[tile].name} 인수`, -cost);
-      if (!checkThreeColor(state, p)) afterResolve(state);
-      return done();
-    }
 
     case 'warp': {
       if (phase !== 'warp' || !state.pending || state.pending.playerId !== p.id) return fail('지금은 이동할 수 없습니다');
@@ -665,28 +699,107 @@ export function applyAction(state, actorId, action) {
     }
 
     case 'build': {
-      if (phase !== 'idle' && phase !== 'end') return fail('지금은 건설할 수 없습니다');
-      const tile = Number(action.tile);
+      // phase 'build' = 내 땅 재도착 건설 모달(한 단계 올리고 마침) / idle·end = 자유 건설
+      if (phase !== 'idle' && phase !== 'end' && phase !== 'build') return fail('지금은 건설할 수 없습니다');
+      const tile = phase === 'build' && state.pending ? state.pending.tile : Number(action.tile);
+      if (phase === 'build' && (!state.pending || state.pending.playerId !== p.id)) return fail('지금은 건설할 수 없습니다');
+      if (!ownsTile(p, tile)) return fail('내 상권이 아닙니다');
       const lv = p.props[tile];
-      if (!lv) return fail('내 상권이 아닙니다');
       if (lv >= 3) return fail('이미 3단계입니다');
       const cost = costOf(tile, lv + 1);
       if (p.cash < cost) return fail('현금이 부족합니다');
       p.cash -= cost;
       p.props[tile] = lv + 1;
       addLog(state, '🏗️', p.name, `${TILES[tile].name} ${LEVEL_NAMES[lv + 1]} 건설`, -cost);
+      if (phase === 'build') afterResolve(state);
+      return done();
+    }
+
+    case 'build_to': {
+      // 원하는 단계까지 한 번에 건설 (phase 'build' 모달에서 2·3단계 선택)
+      if (phase !== 'idle' && phase !== 'end' && phase !== 'build') return fail('지금은 건설할 수 없습니다');
+      const tile = phase === 'build' && state.pending && action.tile == null ? state.pending.tile : Number(action.tile);
+      if (phase === 'build' && (!state.pending || state.pending.playerId !== p.id)) return fail('지금은 건설할 수 없습니다');
+      if (!ownsTile(p, tile)) return fail('내 상권이 아닙니다');
+      const lv = p.props[tile];
+      const target = Number(action.level);
+      if (!Number.isInteger(target) || target <= lv || target > 3) return fail('건설할 수 없는 단계입니다');
+      let cost = 0;
+      for (let k = lv + 1; k <= target; k++) cost += costOf(tile, k);
+      if (p.cash < cost) return fail('현금이 부족합니다');
+      p.cash -= cost;
+      p.props[tile] = target;
+      addLog(state, '🏗️', p.name, `${TILES[tile].name} ${LEVEL_NAMES[target]}까지 건설`, -cost);
+      if (phase === 'build') afterResolve(state);
+      return done();
+    }
+
+    case 'build_pass': {
+      if (phase !== 'build' || !state.pending || state.pending.playerId !== p.id) return fail('지금은 건너뛸 수 없습니다');
+      addLog(state, '➡️', p.name, `${TILES[state.pending.tile].name} 건설을 건너뜀`);
+      afterResolve(state);
       return done();
     }
 
     case 'sell': {
       if (phase !== 'idle' && phase !== 'end' && phase !== 'debt') return fail('지금은 매각할 수 없습니다');
       const tile = Number(action.tile);
+      if (!ownsTile(p, tile)) return fail('내 상권이 아닙니다');
       const lv = p.props[tile];
-      if (!lv) return fail('내 상권이 아닙니다');
       const price = sellValue(tile, lv);
       delete p.props[tile];
       p.cash += price;
-      addLog(state, '🏷️', p.name, `${TILES[tile].name} 매각`, price);
+      addLog(state, '🏷️', p.name, `${TILES[tile].name} ${lv === 0 ? '땅' : '상권'} 매각`, price);
+      return done();
+    }
+
+    case 'sell_building': {
+      // 건물만 1단계 내려 매각 (3→2→1→0) — 해당 단계 건설비 × 80% 회수
+      if (phase !== 'idle' && phase !== 'end' && phase !== 'debt') return fail('지금은 건물을 매각할 수 없습니다');
+      const tile = Number(action.tile);
+      if (!ownsTile(p, tile)) return fail('내 상권이 아닙니다');
+      const lv = p.props[tile];
+      if (lv < 1) return fail('내릴 건물이 없습니다');
+      const price = sellBuildingValue(tile, lv);
+      p.props[tile] = lv - 1;
+      p.cash += price;
+      addLog(state, '🏗️', p.name, `${TILES[tile].name} 건물 매각 (${LEVEL_NAMES[lv]} → ${LEVEL_NAMES[lv - 1]})`, price);
+      return done();
+    }
+
+    case 'sell_all': {
+      if (phase !== 'idle' && phase !== 'end' && phase !== 'debt') return fail('지금은 매각할 수 없습니다');
+      const tiles = Object.keys(p.props).map(Number);
+      if (!tiles.length) return fail('매각할 상권이 없습니다');
+      let total = 0;
+      for (const tile of tiles) { total += sellValue(tile, p.props[tile]); delete p.props[tile]; }
+      p.cash += total;
+      addLog(state, '🏷️', p.name, '보유 상권 전부 매각', total);
+      return done();
+    }
+
+    case 'loan_take': {
+      // 본인 턴 중이면 어느 상태(idle·buy·build·toll·card·warp·debt·end)에서도 1회 대출 가능
+      // 금액은 10만~1,000만 사이 만원 단위로 자유롭게 입력
+      if (p.loanUsed || p.loan > 0) return fail('대출은 한 판에 한 번만 받을 수 있습니다');
+      const amount = Math.round(Number(action.amount));
+      if (!Number.isFinite(amount) || amount < LOAN_MIN || amount > LOAN_MAX) return fail(`대출은 ${LOAN_MIN}만~${LOAN_MAX}만 사이로 입력해 주세요`);
+      p.loan = amount;
+      p.loanTurns = LOAN_TURNS;
+      p.loanUsed = true;
+      p.cash += amount;
+      addLog(state, '🏦', p.name, `은행 대출 (${LOAN_TURNS}턴 내 상환)`, amount);
+      return done();
+    }
+
+    case 'loan_repay': {
+      if (phase === 'debt' && state.pending && state.pending.loanRepay) return fail('대출 상환은 아래 납부 버튼으로 진행해 주세요');
+      if (p.loan <= 0) return fail('상환할 대출이 없습니다');
+      if (p.cash < p.loan) return fail('현금이 부족합니다');
+      p.cash -= p.loan;
+      addLog(state, '🏦', p.name, '은행 대출 상환', -p.loan);
+      p.loan = 0;
+      p.loanTurns = 0;
       return done();
     }
 
@@ -695,6 +808,7 @@ export function applyAction(state, actorId, action) {
       const { amount, creditor, reason } = state.pending;
       if (p.cash < amount) return fail('현금이 아직 부족합니다');
       p.cash -= amount;
+      if (state.pending.loanRepay) { p.loan = 0; p.loanTurns = 0; }
       if (creditor === 'pot') {
         state.dinnerPot += amount;
         addLog(state, '🍖', '', `회식비 적립금 ${won(state.dinnerPot)}`);
@@ -743,41 +857,36 @@ export function aiChooseAction(state, player) {
   }
   if (phase === 'buy') {
     const tile = state.pending.tile;
-    const cost = costOf(tile, 1);
+    const cost = costOf(tile, 0); // 0단계 땅 매입가
     const t = TILES[tile];
     if (player.cash < cost) return { type: 'pass' };
     const after = player.cash - cost;
     let want = after >= cfg.reserve;
     // 같은 그룹을 이미 갖고 있으면 적극 매입
     const gTiles = GROUP_TILES[t.g];
-    const mine = gTiles.filter((i) => player.props[i]).length;
+    const mine = gTiles.filter((i) => ownsTile(player, i)).length;
     const unowned = gTiles.filter((i) => !tileOwner(state, i)).length;
     if (unowned <= 1 && mine >= 1) want = after >= Math.min(cfg.reserve, 60); // 그룹 완성 기회
     if (!want && after >= 50 && mine >= 1) want = true;
     if (!want && after >= 0 && t.price >= 340 && cfg.id === 'aggressive' && after >= 40) want = true;
+    // 빈 땅 첫 도착에는 땅(0단계) 매입만
     return want ? { type: 'buy' } : { type: 'pass' };
   }
-  if (phase === 'toll') {
+  if (phase === 'build') {
+    // 내 땅·상권 재도착 — 다음 단계 건설 여부
     const tile = state.pending.tile;
-    const owner = tileOwner(state, tile);
-    const lv = owner ? owner.props[tile] : 1;
-    const cost = buyoutCost(tile, lv);
-    const t = TILES[tile];
+    const lv = player.props[tile];
+    if (lv >= 3) return { type: 'build_pass' };
+    const cost = costOf(tile, lv + 1);
+    const after = player.cash - cost;
+    let want = after >= cfg.reserve * cfg.build;
+    if (ownsGroup(state, player, TILES[tile].g) && after >= 0) want = true;
+    return want ? { type: 'build', tile } : { type: 'build_pass' };
+  }
+  if (phase === 'toll') {
+    // 강제 인수 없음 — 통행료 면제권을 쓰거나 통행료를 낸다 (부족하면 debt 으로)
     if (player.skipToll > 0 && player.cash < state.pending.toll + 100) return { type: 'use_skip' };
     if (player.skipToll > 0 && player.cash < state.pending.toll) return { type: 'use_skip' };
-    let worth = false;
-    const gTiles = GROUP_TILES[t.g];
-    const mine = gTiles.filter((i) => player.props[i]).length;
-    if (player.cash - cost >= cfg.reserve * 0.6) {
-      if (mine >= 1 && gTiles.length - mine <= 2) worth = true;
-      if (state.mode === 'three' && monopolyCount(state, player) >= 1 && mine >= 1) worth = true;
-      if (cfg.id === 'aggressive' && t.price >= 250 && player.cash - cost >= cfg.reserve) worth = true;
-    }
-    if (player.cash < state.pending.toll) {
-      // 통행료를 못 내면 인수할 수 있을 때만 인수
-      return player.cash >= cost ? { type: 'buyout' } : { type: 'pay_toll' };
-    }
-    if (worth && player.cash >= cost) return { type: 'buyout' };
     return { type: 'pay_toll' };
   }
   if (phase === 'warp') {
@@ -789,11 +898,11 @@ export function aiChooseAction(state, player) {
       if (t.kind === 'prop') {
         const owner = tileOwner(state, t.i);
         if (!owner) {
-          const cost = costOf(t.i, 1);
+          const cost = costOf(t.i, 0);
           if (player.cash >= cost) {
             s += 20 + (player.cash - cost) / 50;
             const gTiles = GROUP_TILES[t.g];
-            const mine = gTiles.filter((i) => player.props[i]).length;
+            const mine = gTiles.filter((i) => ownsTile(player, i)).length;
             const free = gTiles.filter((i) => !tileOwner(state, i)).length;
             if (mine >= 1 && free === 1) s += 120;
             if (mine >= 1 && free === 2) s += 40;
@@ -823,12 +932,15 @@ export function aiChooseAction(state, player) {
   if (phase === 'debt') {
     const amount = state.pending.amount;
     if (player.cash >= amount) return { type: 'debt_pay' };
-    // 가장 싼 상권부터 매각
-    const owned = Object.keys(player.props).map(Number).sort((a, b) => sellValue(a, player.props[a]) - sellValue(b, player.props[b]));
-    for (const tile of owned) {
-      if (player.cash >= amount) break;
-      return { type: 'sell', tile };
-    }
+    if (!player.loanUsed && player.loan <= 0) return { type: 'loan_take', amount: Math.max(LOAN_MIN, Math.min(LOAN_MAX, amount - player.cash)) };
+    const owned = Object.keys(player.props).map(Number);
+    // 고단계 건물부터 건물만 매각 (3→2→1→0)
+    const building = owned.filter((i) => player.props[i] >= 1)
+      .sort((a, b) => sellBuildingValue(b, player.props[b]) - sellBuildingValue(a, player.props[a]));
+    if (building.length) return { type: 'sell_building', tile: building[0] };
+    // 그래도 부족하면 가장 싼 상권부터 전체 매각
+    const cheap = owned.sort((a, b) => sellValue(a, player.props[a]) - sellValue(b, player.props[b]));
+    if (cheap.length) return { type: 'sell', tile: cheap[0] };
     return { type: 'bankrupt' };
   }
   if (phase === 'end') {
@@ -859,8 +971,10 @@ export function roomSummary(room) {
     count: room.players.length,
     capacity: MAX_PLAYERS,
     hostName: (room.players.find((p) => p.id === room.hostId) || {}).name || '',
+    spectators: (room.spectators || []).filter((s) => s.connected).length,
     avatars: room.players.map((p) => p.avatar).slice(0, 4),
-    connected: room.players.filter((p) => p.connected).length,
+    connected: room.players.filter((p) => p.connected && !p.isAI).length
+      + ((room.spectators || []).filter((s) => s.connected).length),
     createdAt: room.createdAt,
     updatedAt: room.updatedAt || room.createdAt,
   };

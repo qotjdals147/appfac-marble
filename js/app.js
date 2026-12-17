@@ -2,7 +2,8 @@
 import {
   TILES, GROUPS, GROUP_ORDER, GROUP_TILES, MODES, AVATARS, PLAYER_COLORS, REACTIONS,
   LEVEL_NAMES, START_CASH, SALARY, JAIL_FINE, JAIL_TURNS, SPEED_TURNS, THREE_COLOR_GOAL, MAX_PLAYERS, TILE_COUNT,
-  costOf, valueOf, tollOf, sellValue, buyoutCost, won,
+  LOAN_MIN, LOAN_MAX, LOAN_DEFAULT, LOAN_TURNS,
+  costOf, valueOf, tollOf, sellValue, sellBuildingValue, won,
   findPlayer, tileOwner, ownsGroup, groupOwner, groupOwnedCount, monopolyCount, totalAssets, propCount, rankedPlayers, currentPlayer,
   createGame, applyAction, aiChooseAction,
 } from './rules.js';
@@ -70,6 +71,7 @@ const S = {
   lastDecisionKey: '',
   lastQrUrl: '',
   pendingPassword: null,
+  autoEnd: { key: '', doneKey: '', timer: null },
 };
 
 function loadProfile() {
@@ -112,8 +114,10 @@ function showView(name) {
 
 function goLobby() {
   clearTimeout(S.local.timer); S.local.timer = null;
+  resetAnim();
   S.local.state = null; S.local.mode = null; S.local.players = null;
   closeModal(); $('#decisionRoot').innerHTML = ''; S.lastDecisionKey = '';
+  const sb = document.getElementById('specBar'); if (sb) sb.classList.add('hidden');
   try { history.replaceState(null, '', location.pathname); } catch (e) { /* ignore */ }
   renderLobbyStatic();
   showView('lobby');
@@ -200,17 +204,20 @@ function renderRooms() {
   list.innerHTML = rooms.map((r, idx) => {
     const mode = MODES[r.mode] || MODES.classic;
     const waiting = r.status === 'waiting';
-    const st = waiting ? '대기 중' : (r.status === 'playing' ? '진행 중' : '종료');
+    const playing = r.status === 'playing';
+    const st = waiting ? '대기 중' : (playing ? '관전 가능' : '종료');
     const lock = r.visibility === 'password' ? '<span class="lock-chip">🔒 비밀방</span>' : '';
     const avas = (r.avatars || []).join(' ');
     const icon = mode.icon || '🎲';
+    const label = waiting ? '입장' : (playing ? '👀 관전' : '종료');
+    const canEnter = waiting || playing;
     return `<li class="room" data-code="${esc(r.code)}">
       <div class="room-ic c${(idx % 4) + 1}">${icon}</div>
       <div class="room-info">
         <div class="room-name"><span class="rn-title">${esc(r.title)}</span>${lock}</div>
         <div class="room-meta">${esc(mode.short)} · ${r.count}/${r.capacity}명 · ${st}${avas ? ' · ' + esc(avas) : ''}</div>
       </div>
-      <button class="enter ${waiting ? '' : 'playing'}" type="button" data-enter="${esc(r.code)}" ${waiting ? '' : 'disabled'}>${waiting ? '입장' : '진행 중'}</button>
+      <button class="enter ${waiting ? '' : 'playing'}" type="button" data-enter="${esc(r.code)}" ${canEnter ? '' : 'disabled'}>${label}</button>
     </li>`;
   }).join('');
 }
@@ -218,7 +225,7 @@ function renderRooms() {
 async function onEnterRoom(code) {
   const r = (S.lobbyRooms || []).find((x) => x.code === code);
   if (!r) return;
-  if (r.status !== 'waiting') { toast('이미 시작한 방이에요.'); return; }
+  if (r.status === 'finished') { toast('이미 끝난 방이에요.'); return; }
   if (r.visibility === 'password') { openPinModal(code); return; }
   const p = resolveProfile(false);
   S.lastDecisionKey = '';
@@ -372,7 +379,7 @@ function renderOnline() {
   const room = S.online.room; if (!room) return;
   if (room.status === 'waiting') {
     // 게임이 끝난 뒤 "다시 하기" 로 대기실에 돌아온 경우 결과 모달을 치운다
-    if (S.view !== 'room') { $('#decisionRoot').innerHTML = ''; S.lastDecisionKey = ''; closeModal(); }
+    if (S.view !== 'room') { $('#decisionRoot').innerHTML = ''; S.lastDecisionKey = ''; closeModal(); resetAnim(); }
     showView('room');
     renderWaiting(room);
   } else if (room.game) {
@@ -454,8 +461,8 @@ function renderWaiting(room) {
     const pc = p.color || PLAYER_COLORS[i % PLAYER_COLORS.length];
     rows.push(`<li class="wr-row">
       <span class="wr-ava" style="--pc:${esc(pc)}">${esc(p.avatar)}</span>
-      <div><div class="wr-name">${esc(p.name)}${p.id === me.pid ? '<span class="wr-me">나</span>' : ''}${p.id === room.hostId ? '<span class="wr-host">방장</span>' : ''}</div></div>
-      ${p.connected ? '' : '<span class="wr-off">오프라인</span>'}
+      <div><div class="wr-name">${esc(p.name)}${p.id === me.pid ? '<span class="wr-me">나</span>' : ''}${p.id === room.hostId ? '<span class="wr-host">방장</span>' : ''}${p.isAI ? '<span class="wr-ai">🤖 AI</span>' : ''}</div></div>
+      ${p.isAI || p.connected ? '' : '<span class="wr-off">오프라인</span>'}
     </li>`);
   }
   $('#wrPlayers').innerHTML = rows.join('');
@@ -466,8 +473,23 @@ function renderWaiting(room) {
   $('#wrStart').disabled = !canStart;
   $('#wrWait').classList.toggle('hidden', isHost);
   $('#wrStartHint').classList.toggle('hidden', !isHost || canStart);
-  $('#wrStartHint').textContent = '2명 이상 모이면 시작할 수 있어요.';
+  $('#wrStartHint').textContent = '2명 이상 모이면 시작할 수 있어요. AI를 추가해도 돼요.';
   $('#wrStart').textContent = canStart ? `🎲 게임 시작 (${room.players.length}명)` : '🎲 게임 시작';
+  const aiCount = room.players.filter((p) => p.isAI).length;
+  const aiCtrls = $('#wrAiCtrls');
+  if (aiCtrls) {
+    aiCtrls.classList.toggle('hidden', !isHost);
+    const addBtn = $('#wrAddAi'), rmBtn = $('#wrRemoveAi');
+    if (addBtn) addBtn.disabled = room.players.length >= MAX_PLAYERS;
+    if (rmBtn) rmBtn.disabled = aiCount === 0;
+  }
+  const iAmSpectator = (room.spectators || []).some((s) => s.id === me.pid);
+  if (iAmSpectator) {
+    $('#wrWait').classList.remove('hidden');
+    $('#wrWait').textContent = '👀 관전 자리예요. 방장이 다음 판을 시작하면 합류해요.';
+  } else {
+    $('#wrWait').textContent = '방장이 시작하길 기다리는 중이에요…';
+  }
 
   // 대기실 채팅
   const chat = room.chat || [];
@@ -495,7 +517,7 @@ function openSoloModal() {
     <div class="modal-overlay" data-ui="bg"><div class="modal">
       <div class="m-top"><span class="m-kicker">🤖 혼자 AI와 한 판</span><button class="m-close" type="button" data-ui="close">✕</button></div>
       <div class="m-title">AI 상대를 고르세요</div>
-      <p class="m-desc">내가 먼저 시작하고, 성향이 다른 AI가 상대가 돼요. AI는 매입·건설·인수·워프까지 스스로 판단해요.</p>
+      <p class="m-desc">내가 먼저 시작하고, 성향이 다른 AI가 상대가 돼요. AI는 매입·건설·통행료·워프까지 스스로 판단해요.</p>
       <div class="m-field"><label>AI 인원</label><div class="opt-row" id="soloAiRow">
         <button type="button" class="opt-btn" data-ai="1">1명</button>
         <button type="button" class="opt-btn" data-ai="2">2명</button>
@@ -596,45 +618,49 @@ function openLocalModal() {
 function startLocalGame(kind, mode, players) {
   closeModal();
   $('#modalRoot').innerHTML = '';
+  resetAnim();
   S.local.mode = kind;
   S.local.gameMode = mode;
   S.local.players = players.map((p) => ({ ...p }));
   S.local.state = createGame(mode, players);
+  S.lastDecisionKey = '';
   showView('game');
   renderGame();
-  maybeAI();
 }
 
 function againLocal() {
   if (!S.local.players || !S.local.gameMode) { goLobby(); return; }
+  resetAnim();
   S.local.state = createGame(S.local.gameMode, S.local.players);
   S.lastDecisionKey = '';
   renderGame();
-  maybeAI();
 }
 
 function maybeAI() {
   clearTimeout(S.local.timer); S.local.timer = null;
   const st = S.local.state;
   if (!st || S.local.mode !== 'solo' || st.status !== 'playing' || S.view !== 'game') return;
+  if (ANIM.busy) return; // 연출이 끝나면 renderGame → scheduleFollowUps 가 다시 부른다
   const cur = currentPlayer(st);
   if (!cur || !cur.isAI) return;
   const action = aiChooseAction(st, cur);
   if (!action) return;
-  const delay = FAST ? 25 : 620;
+  const delay = timings().aiGap;
   S.local.timer = setTimeout(() => {
     const st2 = S.local.state;
     if (!st2 || S.view !== 'game' || S.local.mode !== 'solo' || st2.status !== 'playing') return;
+    if (ANIM.busy) { maybeAI(); return; }
     const c2 = currentPlayer(st2);
     if (!c2 || !c2.isAI) return;
-    let res = applyAction(st2, c2.id, action);
+    const res = applyAction(st2, c2.id, action);
     if (!res.ok) {
-      // 안전판: 막히면 턴을 넘겨 게임이 멈추지 않게 한다
+      // 안전판: 막히면 기본 동작으로 진행해 게임이 멈추지 않게 한다
       if (st2.phase === 'end') applyAction(st2, c2.id, { type: 'end_turn' });
       else if (st2.phase === 'idle') applyAction(st2, c2.id, { type: 'roll' });
+      else if (st2.phase === 'buy') applyAction(st2, c2.id, { type: 'pass' });
+      else if (st2.phase === 'card') applyAction(st2, c2.id, { type: 'card_ok' });
     }
     renderGame();
-    maybeAI();
   }, delay);
 }
 
@@ -655,6 +681,8 @@ function activeGame() {
 }
 
 function handCount(p) { return (p.releaseCards || 0) + (p.skipToll || 0); }
+function lvShort(lv) { return lv === 0 ? '땅' : `${lv}단계`; }
+function lvFull(lv) { return lv === 0 ? '땅 (건물 없음)' : `${lv}단계 ${LEVEL_NAMES[lv]}`; }
 
 const PIPS = {
   1: [[20, 20]],
@@ -664,14 +692,15 @@ const PIPS = {
   5: [[12, 12], [28, 12], [20, 20], [12, 28], [28, 28]],
   6: [[12, 12], [12, 20], [12, 28], [28, 12], [28, 20], [28, 28]],
 };
-function dieSVG(n, dim) {
+function dieSVG(n, dim, extra) {
   const pips = (PIPS[n] || []).map(([cx, cy]) => `<circle cx="${cx}" cy="${cy}" r="3.3" fill="#191F28"/>`).join('');
-  return `<svg class="die ${dim ? 'dim' : ''}" viewBox="0 0 40 40" aria-label="주사위 ${n}"><rect x="1.5" y="1.5" width="37" height="37" rx="9" fill="#FFFFFF" stroke="#DCD2BB" stroke-width="2"/>${pips}</svg>`;
+  return `<svg class="die ${dim ? 'dim' : ''}${extra ? ' ' + extra : ''}" viewBox="0 0 40 40" aria-label="주사위 ${n}"><rect x="1.5" y="1.5" width="37" height="37" rx="9" fill="#FFFFFF" stroke="#DCD2BB" stroke-width="2"/>${pips}</svg>`;
 }
 function diceHTML(state) {
-  const d = state.dice;
+  const d = (ANIM.busy && ANIM.dice) ? ANIM.dice : state.dice;
+  const cls = ANIM.busy && ANIM.rolling ? 'rolling' : (ANIM.busy && ANIM.settle ? 'settle' : '');
   if (!d) return dieSVG(0, true) + dieSVG(0, true);
-  return dieSVG(d[0]) + dieSVG(d[1]);
+  return dieSVG(d[0], false, cls) + dieSVG(d[1], false, cls);
 }
 
 function gridPos(i) {
@@ -681,29 +710,31 @@ function gridPos(i) {
   return [1 + (i - 24), 1];
 }
 
-function tokenHTML(p, isCur) {
-  return `<span class="token ${isCur ? 'cur' : ''}" style="--tc:${p.color}" title="${esc(p.name)}">${p.avatar}</span>`;
+function tokenHTML(p, isCur, hop) {
+  return `<span class="token ${isCur ? 'cur' : ''}${hop ? ' hop' : ''}" style="--tc:${p.color}" title="${esc(p.name)}">${p.avatar}</span>`;
 }
 
 function tilesHTML(state, cur) {
   const parts = [];
+  const hopping = ANIM.busy && ANIM.stage === 'move' && ANIM.pid;
   for (const t of TILES) {
     const [r, c] = gridPos(t.i);
     const area = `grid-area:${r}/${c}`;
     const here = cur && cur.pos === t.i ? ' here' : '';
-    const tokens = state.players.filter((p) => !p.bankrupt && p.pos === t.i).map((p) => tokenHTML(p, cur && p.id === cur.id)).join('');
+    const arrived = ANIM.highlight === t.i ? ' arrived' : '';
+    const tokens = state.players.filter((p) => !p.bankrupt && p.pos === t.i).map((p) => tokenHTML(p, cur && p.id === cur.id, hopping && p.id === ANIM.pid)).join('');
     if (t.kind === 'corner') {
-      parts.push(`<div class="tile corner corner-${t.variant}${here}" data-tile="${t.i}" style="${area}"><span class="c-emoji">${t.emoji}</span><b class="c-name">${t.name}</b><span class="c-sub">${t.sub}</span>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
+      parts.push(`<div class="tile corner corner-${t.variant}${here}${arrived}" data-tile="${t.i}" style="${area}"><span class="c-emoji">${t.emoji}</span><b class="c-name">${t.name}</b><span class="c-sub">${t.sub}</span>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
     } else if (t.kind === 'special') {
-      parts.push(`<div class="tile special sp-${t.variant}${here}" data-tile="${t.i}" style="${area}"><span class="s-emoji">${t.emoji}</span><b class="s-name">${t.name}</b>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
+      parts.push(`<div class="tile special sp-${t.variant}${here}${arrived}" data-tile="${t.i}" style="${area}"><span class="s-emoji">${t.emoji}</span><b class="s-name">${t.name}</b>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
     } else if (t.kind === 'card') {
-      parts.push(`<div class="tile special sp-card${here}" data-tile="${t.i}" style="${area}"><span class="s-emoji">${t.emoji}</span><b class="s-name">${t.name}</b>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
+      parts.push(`<div class="tile special sp-card${here}${arrived}" data-tile="${t.i}" style="${area}"><span class="s-emoji">${t.emoji}</span><b class="s-name">${t.name}</b>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
     } else if (t.kind === 'tax') {
-      parts.push(`<div class="tile special sp-tax${here}" data-tile="${t.i}" style="${area}"><span class="s-emoji">${t.emoji}</span><b class="s-name">${t.name}</b>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
+      parts.push(`<div class="tile special sp-tax${here}${arrived}" data-tile="${t.i}" style="${area}"><span class="s-emoji">${t.emoji}</span><b class="s-name">${t.name}</b>${tokens ? `<span class="abs-tokens">${tokens}</span>` : ''}</div>`);
     } else {
       const owner = tileOwner(state, t.i);
       const g = GROUPS[t.g];
-      let cls = 'tile prop' + here;
+      let cls = 'tile prop' + here + arrived;
       let style = `${area}; --g:${g.color}`;
       let foot;
       if (owner) {
@@ -730,10 +761,10 @@ function currentTileChipHTML(state, cur) {
     if (owner) {
       const lv = owner.props[t.i];
       const mono = ownsGroup(state, owner, t.g);
-      ownBadge = `<span class="cc-own ${owner.id === cur.id ? 'mine' : ''}">${owner.avatar} ${lv}단계</span>`;
+      ownBadge = `<span class="cc-own ${owner.id === cur.id ? 'mine' : ''}">${owner.avatar} ${lvShort(lv)}</span>`;
       fee = `${mono ? '독점! ' : ''}통행료 <b>${won(tollOf(t.i, lv, mono))}</b>`;
     } else {
-      fee = `매입가 <b>${won(costOf(t.i, 1))}</b>`;
+      fee = `매입가 <b>${won(costOf(t.i, 0))}</b>`;
     }
     return `<i class="cc-band" style="background:${g.color}"></i><b class="cc-name">${t.name}</b>${ownBadge}<span class="cc-fee">${fee}</span>`;
   }
@@ -761,11 +792,11 @@ function currentTilePCHTML(state, cur) {
       const lv = owner.props[t.i];
       const mono = ownsGroup(state, owner, t.g);
       const mine = owner.id === cur.id;
-      return `<div class="ct-name">${t.name} <span class="ti-own ${mine ? 'mine' : ''}">${owner.avatar} ${mine ? '내 상권' : owner.name + ' 상권'} · ${lv}단계</span></div>
+      return `<div class="ct-name">${t.name} <span class="ti-own ${mine ? 'mine' : ''}">${owner.avatar} ${mine ? '내 상권' : owner.name + ' 상권'} · ${lvShort(lv)}</span></div>
         <div class="ct-meta"><span class="ct-group"><i style="background:${g.color}"></i>${g.name} 그룹</span><span class="ct-lv">${LEVEL_NAMES[lv]}</span><span class="ct-fee">통행료 <b>${won(tollOf(t.i, lv, mono))}</b></span></div>`;
     }
     return `<div class="ct-name">${t.name}</div>
-      <div class="ct-meta"><span class="ct-group"><i style="background:${g.color}"></i>${g.name} 그룹</span><span class="ct-lv">주인 없음</span><span class="ct-fee">매입가 <b>${won(costOf(t.i, 1))}</b></span></div>`;
+      <div class="ct-meta"><span class="ct-group"><i style="background:${g.color}"></i>${g.name} 그룹</span><span class="ct-lv">주인 없음</span><span class="ct-fee">매입가 <b>${won(costOf(t.i, 0))}</b></span></div>`;
   }
   if (t.kind === 'corner') {
     const desc = { start: '출발 · 월급날을 지나거나 도착하면 월급', overtime: '3턴 휴식 · 더블·보석금·면제권으로 탈출', dinner: '세금·카드로 쌓인 회식비 적립금 수령', train: '원하는 칸 하나로 바로 이동' }[t.variant] || '';
@@ -803,9 +834,285 @@ function turnBadgeText(state) {
 
 function iControl(ctx, cur) { return ctx.online ? (cur && cur.id === ctx.myId) : true; }
 
+// ═════════════════════════════════════════════════════════
+//  연출 — 주사위 굴림 · 중앙 숫자 배지 · 1칸씩 이동 · 도착 강조
+// ═════════════════════════════════════════════════════════
+const ANIM = {
+  busy: false, seq: 0, stage: '', pid: null, pos: null, turnCount: 0,
+  dice: null, rolling: false, settle: false, badge: null, notice: null, highlight: null,
+  timers: [], noticeTimer: null, lastRollSeq: 0, lastDoubleKey: '',
+};
+
+function timings() {
+  return FAST
+    ? { roll: 50, tick: 12, badge: 30, step: 10, highlight: 40, aiGap: 30, autoEnd: 40 }
+    : { roll: 550, tick: 65, badge: 450, step: 120, highlight: 350, aiGap: 420, autoEnd: 700 };
+}
+function animWait(ms) {
+  return new Promise((res) => { const id = setTimeout(res, ms); ANIM.timers.push(id); });
+}
+function clearAnimTimers() {
+  for (const id of ANIM.timers) clearTimeout(id);
+  ANIM.timers = [];
+  clearTimeout(ANIM.noticeTimer);
+  ANIM.noticeTimer = null;
+}
+function cancelAutoEnd() { clearTimeout(S.autoEnd.timer); S.autoEnd.timer = null; }
+function resetAnim() {
+  ANIM.seq++;
+  clearAnimTimers();
+  cancelAutoEnd();
+  Object.assign(ANIM, {
+    busy: false, stage: '', pid: null, pos: null, turnCount: 0, dice: null, rolling: false, settle: false,
+    badge: null, notice: null, highlight: null, lastRollSeq: 0, lastDoubleKey: '',
+  });
+  S.autoEnd.key = ''; S.autoEnd.doneKey = '';
+  const b = document.getElementById('fxBadge'); if (b) { b.dataset.key = ''; b.innerHTML = ''; }
+  const n = document.getElementById('fxNotice'); if (n) { n.dataset.key = ''; n.innerHTML = ''; }
+  const f = document.getElementById('fxFloats'); if (f) f.innerHTML = '';
+}
+function rnd6() { return 1 + Math.floor(Math.random() * 6); }
+
+// 연출 중에는 화면이 '직전 프레임'을 그린다 — 엔진 상태는 이미 도착 결과다
+function viewGameState(st) {
+  if (!ANIM.busy || !ANIM.pid) return st;
+  const players = st.players.map((p) => (p.id === ANIM.pid ? { ...p, pos: ANIM.pos != null ? ANIM.pos : p.pos } : p));
+  const idx = players.findIndex((p) => p.id === ANIM.pid);
+  return {
+    ...st, players,
+    turn: idx >= 0 ? idx : st.turn,
+    turnCount: ANIM.turnCount || st.turnCount,
+    dice: ANIM.dice || st.dice,
+    lastDouble: false, doublesStreak: 0, phase: 'anim',
+  };
+}
+
+function badgeHTML(b) {
+  const main = b.double
+    ? `<span class="rb-em">🔥</span>더블! ${b.a} + ${b.b}`
+    : `<span class="rb-em">🎲</span>${b.a} + ${b.b} = <b>${b.sum}</b>`;
+  return `<div class="roll-badge ${b.double ? 'double' : ''}"><span class="rb-main">${main}</span>${b.note ? `<span class="rb-note">${esc(b.note)}</span>` : ''}</div>`;
+}
+function renderFx() {
+  const b = document.getElementById('fxBadge');
+  if (b) {
+    const key = ANIM.badge ? JSON.stringify(ANIM.badge) : '';
+    if (b.dataset.key !== key) { b.dataset.key = key; b.innerHTML = ANIM.badge ? badgeHTML(ANIM.badge) : ''; }
+  }
+  const n = document.getElementById('fxNotice');
+  if (n) {
+    const key = ANIM.notice || '';
+    if (n.dataset.key !== key) { n.dataset.key = key; n.innerHTML = key ? `<div class="center-notice">${esc(key)}</div>` : ''; }
+  }
+}
+function showCenterNotice(text, ms) {
+  ANIM.notice = text;
+  renderFx();
+  clearTimeout(ANIM.noticeTimer);
+  ANIM.noticeTimer = setTimeout(() => { ANIM.notice = null; renderFx(); }, ms || (FAST ? 180 : 1000));
+}
+function spawnSalaryFloat() {
+  const fx = document.getElementById('fxFloats');
+  const brd = document.getElementById('board');
+  const tl = document.getElementById('tilesLayer') && document.querySelector('#tilesLayer [data-tile="0"]');
+  if (!fx || !brd || !tl) return;
+  const b = brd.getBoundingClientRect(), t = tl.getBoundingClientRect();
+  if (!b.width) return;
+  const el = document.createElement('div');
+  el.className = 'salary-pop';
+  el.textContent = `+${won(SALARY)}`;
+  el.style.left = (t.left - b.left + t.width / 2) + 'px';
+  el.style.top = (t.top - b.top + 2) + 'px';
+  fx.appendChild(el);
+  setTimeout(() => el.remove(), FAST ? 180 : 1000);
+}
+
+async function playRollAnimation(ctx, roll) {
+  const token = ++ANIM.seq;
+  clearAnimTimers();
+  const T = timings();
+  const st = ctx.state;
+  const roller = st.players.find((p) => p.id === roll.pid);
+  if (!roller) { paintGame(ctx); return; }
+  ANIM.busy = true;
+  ANIM.stage = 'roll';
+  ANIM.pid = roll.pid;
+  ANIM.pos = roll.from;
+  ANIM.turnCount = roll.turnCount || st.turnCount;
+  ANIM.rolling = true;
+  ANIM.settle = false;
+  ANIM.dice = [rnd6(), rnd6()];
+  ANIM.badge = null;
+  ANIM.highlight = null;
+  paintGame(ctx);
+  // 1) 주사위 2개가 구르며 눈이 바뀐다 (~0.55초)
+  const t0 = Date.now();
+  while (Date.now() - t0 < T.roll) {
+    ANIM.dice = [rnd6(), rnd6()];
+    paintGame(ctx);
+    await animWait(T.tick);
+    if (ANIM.seq !== token) return;
+  }
+  ANIM.rolling = false; ANIM.settle = true; ANIM.dice = [roll.a, roll.b];
+  paintGame(ctx);
+  // 2) 중앙 큰 숫자 배지 (~0.45초)
+  ANIM.stage = 'badge';
+  const note = roll.mode === 'stay' ? '🌙 야근지옥 탈출 실패'
+    : (roll.mode === 'jail' ? '🌙 3연속 더블 · 야근지옥행' : (roll.escaped ? '🎲 더블로 야근지옥 탈출!' : ''));
+  ANIM.badge = { a: roll.a, b: roll.b, sum: roll.a + roll.b, double: !!roll.double, note };
+  paintGame(ctx);
+  await animWait(T.badge);
+  if (ANIM.seq !== token) return;
+  ANIM.badge = null;
+  ANIM.stage = 'move';
+  ANIM.settle = false;
+  // 3) 한 칸씩 톡톡 튀며 이동 (칸당 ~0.12초)
+  if (roll.mode === 'move' && roll.steps > 0) {
+    let pos = roll.from;
+    for (let s = 0; s < roll.steps; s++) {
+      pos = (pos + 1) % TILE_COUNT;
+      ANIM.pos = pos;
+      if (pos === 0) spawnSalaryFloat();
+      paintGame(ctx);
+      await animWait(T.step);
+      if (ANIM.seq !== token) return;
+    }
+  } else if (roll.mode === 'jail') {
+    ANIM.pos = roll.to;
+    paintGame(ctx);
+    await animWait(T.step * 2);
+    if (ANIM.seq !== token) return;
+  }
+  // 4) 도착 칸 반짝 강조 → 그 뒤에 모달
+  ANIM.stage = 'arrive';
+  ANIM.pos = null;
+  ANIM.dice = null;
+  const nowP = st.players.find((p) => p.id === roll.pid);
+  ANIM.highlight = nowP ? nowP.pos : (roll.mode === 'stay' ? roll.from : (roll.landing != null ? roll.landing : roll.from));
+  paintGame(ctx);
+  await animWait(T.highlight);
+  if (ANIM.seq !== token) return;
+  ANIM.highlight = null;
+  ANIM.busy = false; ANIM.stage = ''; ANIM.pid = null;
+  renderGame();
+}
+
+function maybeDoubleNotice(state) {
+  if (state.status !== 'playing' || state.phase !== 'idle' || !state.lastDouble || !(state.doublesStreak > 0)) return;
+  const cur = currentPlayer(state);
+  if (!cur || cur.jail > 0 || cur.bankrupt) return;
+  const key = `${state.turn}|${state.turnCount}|${state.doublesStreak}`;
+  if (ANIM.lastDoubleKey === key) return;
+  ANIM.lastDoubleKey = key;
+  showCenterNotice('🔥 더블! 한 번 더', FAST ? 220 : 1100);
+}
+
+// phase 'end' 에서 건설(2·3단계)할 수 있는 내 상권이 있는지
+function endActionAvailable(state, cur) {
+  if (!cur || cur.bankrupt) return false;
+  for (const k of Object.keys(cur.props || {})) {
+    const lv = cur.props[k];
+    if (lv < 3 && cur.cash >= costOf(Number(k), lv + 1)) return true;
+  }
+  return false;
+}
+
+// 할 행동이 없으면 0.7초 뒤 자동으로 턴을 넘긴다 (중복 1회 방지 · 온라인은 현재 차례 클라이언트가 전송)
+function scheduleAutoEnd(ctx) {
+  const st = ctx.state;
+  const cur = currentPlayer(st);
+  const eligible = st.status === 'playing' && st.phase === 'end' && cur && !cur.isAI && iControl(ctx, cur) && !endActionAvailable(st, cur);
+  const key = eligible ? `${st.turnCount}|${st.turn}|${st.rollSeq || 0}` : '';
+  if (!eligible) { cancelAutoEnd(); S.autoEnd.key = ''; return; }
+  if (S.autoEnd.doneKey && S.autoEnd.doneKey !== key) S.autoEnd.doneKey = '';
+  if (S.autoEnd.key === key || S.autoEnd.doneKey === key) return;
+  cancelAutoEnd();
+  S.autoEnd.key = key;
+  const delay = timings().autoEnd;
+  const tick = () => {
+    if (S.autoEnd.key !== key) return;
+    const ctx2 = activeGame();
+    if (!ctx2) { S.autoEnd.key = ''; return; }
+    const st2 = ctx2.state; const cur2 = currentPlayer(st2);
+    if (st2.status !== 'playing' || st2.phase !== 'end' || !cur2 || cur2.id !== cur.id || st2.turnCount !== st.turnCount) { S.autoEnd.key = ''; return; }
+    if (ANIM.busy) { S.autoEnd.timer = setTimeout(tick, 60); return; }
+    if (document.querySelector('#modalRoot .modal-overlay')) { S.autoEnd.timer = setTimeout(tick, 260); return; }
+    S.autoEnd.key = '';
+    S.autoEnd.doneKey = key;
+    S.autoEnd.timer = null;
+    act({ type: 'end_turn' });
+  };
+  S.autoEnd.timer = setTimeout(tick, delay);
+}
+
+function scheduleFollowUps(ctx) {
+  if (ANIM.busy) return;
+  const state = ctx.state;
+  if (state.status !== 'playing' || S.view !== 'game') { cancelAutoEnd(); S.autoEnd.key = ''; return; }
+  maybeDoubleNotice(state);
+  if (!ctx.online) maybeAI();
+  scheduleAutoEnd(ctx);
+}
+
+function loanBtnHTML(state, ctx, cur) {
+  if (ANIM.busy || state.status !== 'playing' || !cur) return '';
+  if (!iControl(ctx, cur) || cur.isAI) return '';
+  if (cur.loan > 0) {
+    const canRepay = cur.cash >= cur.loan;
+    return `<button class="loan-btn repay" type="button" data-act="loan_repay" ${canRepay ? '' : 'disabled'}>🏦 상환 ${won(cur.loan)} <span class="cnt">${cur.loanTurns}턴</span></button>`;
+  }
+  if (!cur.loanUsed) {
+    return `<button class="loan-btn" type="button" data-loan-open>🏦 대출</button>`;
+  }
+  return '';
+}
+
+// 금액 입력형 은행 대출 상자 — 부족하면 부족액, 여유 있으면 200만 기본값
+function loanDefaultAmount(need) {
+  if (need && need > 0) return Math.min(LOAN_MAX, Math.max(LOAN_MIN, Math.ceil(need)));
+  return LOAN_DEFAULT;
+}
+function loanBoxHTML(cur, need) {
+  if (!cur || cur.isAI) return '';
+  if (cur.loan > 0) {
+    return `<div class="loan-active"><span>🏦 대출 ${won(cur.loan)}</span><span>${cur.loanTurns}턴 남음</span></div>`;
+  }
+  if (cur.loanUsed) return '';
+  const def = loanDefaultAmount(need);
+  return `<div class="loan-box" data-loan-box>
+    <div class="lb-head"><span class="lb-title">🏦 은행 대출</span><span class="lb-sub">판당 1회 · ${LOAN_TURNS}턴 상환 · ${LOAN_MIN}~${LOAN_MAX}만</span></div>
+    <div class="lb-row">
+      <div class="lb-input"><input class="lb-num" type="text" inputmode="numeric" maxlength="4" value="${def}" aria-label="대출 금액 (만원)" autocomplete="off"><span class="lb-unit">만</span></div>
+      <button class="lb-quick" type="button" data-loan-add="50">+50만</button>
+      <button class="lb-quick" type="button" data-loan-add="100">+100만</button>
+      <button class="lb-quick" type="button" data-loan-add="300">+300만</button>
+    </div>
+    <button class="m-btn yellow lb-go" type="button" data-loan-go>🏦 ${won(def)} 대출받기</button>
+  </div>`;
+}
+function loanModalHTML(cur) {
+  return `<div class="modal-overlay" data-ui="bg"><div class="modal narrow loan-modal">
+    <div class="m-top"><span class="m-kicker">🏦 은행 대출</span><button class="m-close" type="button" data-ui="close">✕</button></div>
+    <div class="m-title">얼마를 빌릴까요?</div>
+    ${loanBoxHTML(cur, 0)}
+    <div class="m-actions"><button class="m-btn ghost" type="button" data-ui="close">닫기</button></div>
+  </div></div>`;
+}
+function openLoanModal() {
+  if (ANIM.busy) return;
+  const ctx = activeGame(); if (!ctx) return;
+  const cur = currentPlayer(ctx.state);
+  if (!cur || cur.isAI || !iControl(ctx, cur) || cur.loan > 0 || cur.loanUsed) return;
+  showModal(loanModalHTML(cur));
+}
+
 function primaryBtnHTML(state, ctx, cur) {
+  if (ANIM.busy) {
+    const txt = ANIM.stage === 'roll' ? '🎲 주사위 굴리는 중…' : (ANIM.stage === 'move' ? '🚶 이동 중…' : (ANIM.stage === 'badge' ? '🎲 주사위 결과' : '✨ 도착'));
+    return `<button class="roll-btn" type="button" disabled><span class="em">⏳</span>${txt}</button>`;
+  }
   if (state.status === 'finished') return `<button class="roll-btn" type="button" disabled><span class="em">🏁</span>게임 종료</button>`;
-  if (!iControl(ctx, cur)) {
+  if (cur.isAI || !iControl(ctx, cur)) {
     const label = cur.isAI ? `🤖 ${esc(cur.name)} 생각 중…` : `${cur.avatar} ${esc(cur.name)} 차례…`;
     return `<button class="roll-btn" type="button" disabled><span class="em">⏳</span>${label}</button>`;
   }
@@ -813,13 +1120,16 @@ function primaryBtnHTML(state, ctx, cur) {
     if (cur.jail > 0) return `<button class="roll-btn" type="button" data-act="roll"><span class="em">🎲</span>더블 도전 (탈출)</button>`;
     return `<button class="roll-btn" type="button" data-act="roll"><span class="em">🎲</span>주사위 굴리기</button>`;
   }
-  if (state.phase === 'end') return `<button class="roll-btn" type="button" data-act="end_turn"><span class="em">➡️</span>턴 종료</button>`;
+  if (state.phase === 'end') {
+    if (endActionAvailable(state, cur)) return `<button class="roll-btn" type="button" data-act="end_turn"><span class="em">➡️</span>턴 종료</button>`;
+    return `<button class="roll-btn auto-end" type="button" disabled><span class="em">⏳</span>다음 차례로 넘어가는 중…</button>`;
+  }
   const txt = { buy: '매입 여부를 골라 주세요', toll: '통행료 정산 중…', warp: '이동할 칸을 골라 주세요', card: '복지 카드 확인', debt: '매각·납부 정산 중…' }[state.phase] || '진행 중…';
   return `<button class="roll-btn" type="button" disabled><span class="em">⏳</span>${txt}</button>`;
 }
 
 function jailBtnsHTML(state, ctx, cur) {
-  if (!cur || cur.jail <= 0 || state.phase !== 'idle' || !iControl(ctx, cur)) return '';
+  if (!cur || cur.jail <= 0 || state.phase !== 'idle' || !iControl(ctx, cur) || cur.isAI || ANIM.busy) return '';
   return `<button class="jail-btn" type="button" data-act="jail_pay" ${cur.cash < JAIL_FINE ? 'disabled' : ''}>💰 보석금 ${won(JAIL_FINE)}</button>
     <button class="jail-btn" type="button" data-act="jail_card" ${cur.releaseCards <= 0 ? 'disabled' : ''}>🎫 야근 면제권 ${cur.releaseCards}장</button>`;
 }
@@ -834,7 +1144,8 @@ function centerMHTML(state, ctx) {
   const jb = jailBtnsHTML(state, ctx, cur);
   if (jb) h += `<div class="jail-row">${jb}</div>`;
   h += `</div>`;
-  h += `<button class="card-btn" type="button" data-act="hand">🎁 복지 카드 <span class="cnt">${handCount(cur)}장</span></button>`;
+  const lb = loanBtnHTML(state, ctx, cur);
+  h += `<div class="center-subrow"><button class="card-btn" type="button" data-act="hand">🎁 복지 카드 <span class="cnt">${handCount(cur)}장</span></button>${lb}</div>`;
   h += `<div class="log-m">${logsHTML(state, 2, 'line') || '<div class="log-line">아직 기록이 없어요</div>'}</div>`;
   return h;
 }
@@ -844,8 +1155,8 @@ function centerPCHTML(state, ctx) {
   const badge = turnBadgeText(state);
   const d = state.dice;
   let h = `<div class="cp-turn"><span class="em">${cur.avatar}</span><b>${esc(cur.name)}</b>${cur.isAI ? ' (AI)' : ''} 차례 <span class="turncnt">${badge}</span></div>`;
-  h += `<div class="cp-dice">${diceHTML(state)}<span class="dice-sum">${d ? `${d[0]} + ${d[1]} = <b>${d[0] + d[1]}</b>` : '주사위를 굴려 주세요'}</span></div>`;
-  h += `<div class="cp-actions">${primaryBtnHTML(state, ctx, cur)}<button class="card-btn" type="button" data-act="hand">🎁 복지 카드 <span class="cnt">${handCount(cur)}장</span></button></div>`;
+  h += `<div class="cp-dice">${diceHTML(state)}<span class="dice-sum">${ANIM.busy && ANIM.rolling ? '🎲 굴리는 중…' : (d ? `${d[0]} + ${d[1]} = <b>${d[0] + d[1]}</b>` : '주사위를 굴려 주세요')}</span></div>`;
+  h += `<div class="cp-actions">${primaryBtnHTML(state, ctx, cur)}<button class="card-btn" type="button" data-act="hand">🎁 복지 카드 <span class="cnt">${handCount(cur)}장</span></button>${loanBtnHTML(state, ctx, cur)}</div>`;
   const jb = jailBtnsHTML(state, ctx, cur);
   if (jb) h += `<div class="cp-jail-row">${jb}</div>`;
   h += `<div class="cp-tile"><div class="ct-cap">현재 칸</div>${currentTilePCHTML(state, cur)}</div>`;
@@ -864,11 +1175,12 @@ function playersMHTML(state, ctx) {
     else if (isCur) badges += `<span class="pbadge myturn">${ctx.online ? (isMe ? '내 차례' : '차례') : '차례'}</span>`;
     if (p.isAI) badges += '<span class="pbadge ai">AI</span>';
     if (p.jail > 0 && !p.bankrupt) badges += `<span class="pbadge jail">🌙 ${p.jail}</span>`;
+    const loanChip = p.loan > 0 && !p.bankrupt ? `<span class="ploan">🏦 대출 ${p.loanTurns}턴 남음</span>` : '';
     return `<div class="pcard ${isCur ? 'cur' : ''} ${p.bankrupt ? 'out' : ''}" style="--pc:${p.color}">
       <div class="pava">${p.avatar}</div>
       <div class="pinfo">
         <div class="pname">${esc(p.name)} ${badges}<span class="pprops">상권 ${propCount(p)}곳</span></div>
-        <div class="pstats">현금 <b>${won(p.cash)}</b><em>·</em>총자산 <b>${won(totalAssets(state, p))}</b></div>
+        <div class="pstats">현금 <b>${won(p.cash)}</b><em>·</em>총자산 <b>${won(totalAssets(state, p))}</b>${loanChip}</div>
       </div>
     </div>`;
   }).join('');
@@ -886,6 +1198,7 @@ function playersPCHTML(state, ctx) {
     else if (isCur) badges += `<span class="badge-turn">${ctx.online ? (isMe ? '내 차례' : '차례') : '차례'}</span>`;
     if (p.isAI) badges += '<span class="badge-ai">AI</span>';
     if (p.jail > 0 && !p.bankrupt) badges += `<span class="badge-jail">🌙 ${p.jail}턴</span>`;
+    if (p.loan > 0 && !p.bankrupt) badges += `<span class="badge-loan">🏦 대출 ${won(p.loan)} · ${p.loanTurns}턴</span>`;
     const pct = Math.max(4, Math.round((totalAssets(state, p) / maxAssets) * 100));
     return `<div class="pl-row ${isCur ? 'me' : ''} ${p.bankrupt ? 'out' : ''}" style="--pc:${p.color}">
       <span class="pl-rank r${idx + 1 <= 2 ? idx + 1 : ''}">${idx + 1}</span>
@@ -976,7 +1289,7 @@ function renderDecision(ctx) {
   }
   const key = JSON.stringify({
     k: kind, st: state.status, ph: state.phase, t: state.turn, pend: state.pending, card: state.currentCard,
-    cash: state.players.map((p) => [p.cash, p.releaseCards, p.skipToll]), props: state.players.map((p) => p.props),
+    cash: state.players.map((p) => [p.cash, p.releaseCards, p.skipToll, p.loan, p.loanTurns, p.loanUsed]), props: state.players.map((p) => p.props),
     jail: cur ? cur.jail : 0, host: ctx.room ? ctx.room.hostId : null, mode: state.mode, reason: state.endReason,
   });
   if (key === S.lastDecisionKey) return;
@@ -988,41 +1301,51 @@ function renderDecision(ctx) {
   else if (kind === 'warp') html = warpModalHTML(state, cur);
   else if (kind === 'card') html = cardModalHTML(state);
   else if (kind === 'debt') html = debtModalHTML(state, cur);
+  else if (kind === 'build') html = buildModalHTML(state, cur);
   root.innerHTML = html;
 }
 
 function decisionKind(state, ctx) {
+  if (ANIM.busy) return null;
   if (state.status === 'finished') return 'result';
   const cur = currentPlayer(state);
   if (!cur) return null;
+  if (cur.isAI) return null; // AI 차례에는 결정 모달을 띄우지 않는다
   if (!iControl(ctx, cur)) return null;
-  if (state.phase === 'buy' || state.phase === 'toll' || state.phase === 'warp' || state.phase === 'card' || state.phase === 'debt') return state.phase;
+  if (state.phase === 'buy' || state.phase === 'toll' || state.phase === 'warp' || state.phase === 'card' || state.phase === 'debt' || state.phase === 'build') return state.phase;
   return null;
+}
+
+function cashLineHTML(cur, short) {
+  return `<div class="cash-line ${short ? 'short' : ''}"><span>내 현금</span><b>${won(cur.cash)}</b></div>`;
 }
 
 function buyModalHTML(state, cur) {
   const tile = state.pending.tile;
   const t = TILES[tile];
   const g = GROUPS[t.g];
-  const c1 = costOf(tile, 1), c2 = costOf(tile, 2), c3 = costOf(tile, 3);
-  const t1 = tollOf(tile, 1, false), t1m = tollOf(tile, 1, true);
-  const can = cur.cash >= c1;
-  return `<div class="modal-overlay"><div class="modal">
-    <div class="m-top"><span class="m-kicker">상권 매입</span></div>
-    <div class="m-title">🏪 ${t.name} <span style="font-size:12px;font-weight:700;color:${g.color}">● ${g.name}</span></div>
-    <p class="m-desc">주인 없는 상권이에요. 매입하면 <b>1단계 팝업 매대</b>가 열리고, 이 칸에 멈춘 사람에게 통행료를 받아요.</p>
-    <div class="m-info">
-      <div class="m-info-row"><span>매입가 (1단계 팝업 매대)</span><b class="minus">-${won(c1)}</b></div>
-      <div class="m-info-row"><span>2단계 직영 매장 건설</span><b>${won(c2)}</b></div>
-      <div class="m-info-row"><span>3단계 본사 타워 건설</span><b>${won(c3)}</b></div>
-      <div class="m-info-row"><span>통행료 (1단계 · 독점 시 2배)</span><b>${won(t1)} / ${won(t1m)}</b></div>
-      <div class="m-info-row"><span>내 현금</span><b>${won(cur.cash)}</b></div>
+  const c0 = costOf(tile, 0), c1 = costOf(tile, 1), c2 = costOf(tile, 2), c3 = costOf(tile, 3);
+  const t0 = tollOf(tile, 0, false), t0m = tollOf(tile, 0, true);
+  const canLand = cur.cash >= c0;
+  return `<div class="modal-overlay"><div class="modal buy-modal">
+    <div class="m-top"><span class="m-kicker">빈 땅 도착</span><span class="m-grp"><i style="background:${g.color}"></i>${g.name}</span></div>
+    <div class="m-title">🏞️ ${t.name}</div>
+    <div class="tier-row four">
+      <div class="tier-card on"><span class="tc-lv">0단계</span><span class="tc-ic">🏞️</span><b>땅</b><span class="tc-cost">${won(c0)}</span></div>
+      <div class="tier-card"><span class="tc-lv">1단계</span><span class="tc-ic">🏪</span><b>팝업 매대</b><span class="tc-cost">+${won(c1)}</span></div>
+      <div class="tier-card"><span class="tc-lv">2단계</span><span class="tc-ic">🏬</span><b>직영 매장</b><span class="tc-cost">+${won(c2)}</span></div>
+      <div class="tier-card"><span class="tc-lv">3단계</span><span class="tc-ic">🏢</span><b>본사 타워</b><span class="tc-cost">+${won(c3)}</span></div>
     </div>
+    <div class="toll-chips">
+      <span class="toll-chip">땅 통행료 <b>${won(t0)}</b></span>
+      <span class="toll-chip mono">독점 <b>${won(t0m)}</b></span>
+    </div>
+    ${cashLineHTML(cur, !canLand)}
+    ${loanBoxHTML(cur, Math.max(0, c0 - cur.cash))}
     <div class="m-actions row">
       <button class="m-btn ghost" type="button" data-act="pass">넘기기</button>
-      <button class="m-btn primary" type="button" data-act="buy" ${can ? '' : 'disabled'}>매입하기 ${won(c1)}</button>
+      <button class="m-btn primary" type="button" data-act="buy" ${canLand ? '' : 'disabled'}>🏞️ 땅 매입 ${won(c0)}</button>
     </div>
-    ${can ? '' : '<p class="m-note">현금이 부족해 매입할 수 없어요.</p>'}
   </div></div>`;
 }
 
@@ -1034,24 +1357,24 @@ function tollModalHTML(state, cur) {
   const lv = owner.props[tile];
   const mono = ownsGroup(state, owner, t.g);
   const toll = tollOf(tile, lv, mono);
-  const bcost = buyoutCost(tile, lv);
-  const canBuyout = cur.cash >= bcost;
   return `<div class="modal-overlay"><div class="modal">
-    <div class="m-top"><span class="m-kicker">상대 상권 도착</span></div>
-    <div class="m-title">💸 ${t.name} <span style="font-size:12px;font-weight:700;color:${GROUPS[t.g].color}">● ${GROUPS[t.g].name}</span></div>
-    <p class="m-desc"><b>${owner.avatar} ${esc(owner.name)}</b>의 <b>${lv}단계 ${LEVEL_NAMES[lv]}</b>${mono ? ' · <b>그룹 독점</b>이라 통행료가 2배예요!' : ''}</p>
-    <div class="m-info">
-      <div class="m-info-row"><span>통행료</span><b class="minus">-${won(toll)}</b></div>
-      <div class="m-info-row"><span>인수 가격 (자산가치 × 1.5)</span><b>${won(bcost)}</b></div>
-      <div class="m-info-row"><span>인수하면</span><b>${lv}단계 ${t.name}이 내 상권으로</b></div>
-      <div class="m-info-row"><span>내 현금</span><b>${won(cur.cash)}</b></div>
+    <div class="m-top"><span class="m-kicker">통행료</span><span class="m-grp"><i style="background:${GROUPS[t.g].color}"></i>${GROUPS[t.g].name}</span></div>
+    <div class="m-title">💸 ${t.name}</div>
+    <div class="owner-row">
+      <span class="owner-chip" style="--pc:${owner.color}"><span class="oc-ava">${owner.avatar}</span><b>${esc(owner.name)}</b></span>
+      <span class="lv-chip">${lvFull(lv)}</span>
+      ${mono ? '<span class="mono-chip">독점 ×2</span>' : ''}
     </div>
+    <div class="amount-cards">
+      <div class="amt-card due"><span>통행료</span><b>-${won(toll)}</b></div>
+      <div class="amt-card"><span>통행료율</span><b>${Math.round(TOLL_RATE[lv] * 100)}%${mono ? ' ×2' : ''}</b></div>
+    </div>
+    ${cashLineHTML(cur, cur.cash < toll)}
+    ${loanBoxHTML(cur, Math.max(0, toll - cur.cash))}
     <div class="m-actions">
-      ${cur.skipToll > 0 ? `<button class="m-btn yellow" type="button" data-act="use_skip">🎟️ 통행료 면제권 사용 (${cur.skipToll}장)</button>` : ''}
+      ${cur.skipToll > 0 ? `<button class="m-btn yellow" type="button" data-act="use_skip">🎟️ 통행료 면제권 <span class="cnt">${cur.skipToll}</span></button>` : ''}
       <button class="m-btn primary" type="button" data-act="pay_toll">통행료 납부 ${won(toll)}</button>
-      <button class="m-btn ghost" type="button" data-act="buyout" ${canBuyout ? '' : 'disabled'}>🤝 인수하기 ${won(bcost)}</button>
     </div>
-    ${canBuyout ? '' : '<p class="m-note">현금이 부족해 인수는 어려워요. 통행료를 못 내면 매각이나 파산을 고르게 돼요.</p>'}
   </div></div>`;
 }
 
@@ -1062,9 +1385,10 @@ function warpModalHTML(state, cur) {
       dot = `<i style="background:${GROUPS[t.g].color}"></i>`;
       const owner = tileOwner(state, t.i);
       if (owner) {
-        sub = owner.id === cur.id ? `${owner.props[t.i]}단계 내 상권` : `${owner.avatar} ${owner.props[t.i]}단계`;
+        const lv = owner.props[t.i];
+        sub = owner.id === cur.id ? `${lvShort(lv)} 내 상권` : `${owner.avatar} ${lvShort(lv)}`;
         cls = owner.id === cur.id ? 'mine' : 'foe';
-      } else { sub = `매입 ${won(costOf(t.i, 1))}`; }
+      } else { sub = `매입 ${won(costOf(t.i, 0))}`; }
     } else if (t.kind === 'corner') {
       sub = t.variant === 'start' ? `월급 ${won(SALARY)}` : t.variant === 'dinner' ? `적립 ${won(state.dinnerPot)}` : t.variant === 'overtime' ? '3턴 휴식' : '워프';
     } else if (t.kind === 'card') sub = '카드 뽑기';
@@ -1073,8 +1397,8 @@ function warpModalHTML(state, cur) {
   }).join('');
   return `<div class="modal-overlay"><div class="modal wide">
     <div class="m-top"><span class="m-kicker">🚄 고속열차</span></div>
-    <div class="m-title">이동할 칸을 하나 고르세요</div>
-    <p class="m-desc">고른 칸에 바로 도착하고, 그 칸의 효과가 적용돼요. 월급날을 골라도 월급은 나오지 않아요.</p>
+    <div class="m-title">이동할 칸 선택</div>
+    <div class="chip-row"><span class="mini-chip">도착 칸 효과 적용</span><span class="mini-chip">월급날 선택 시 월급 없음</span></div>
     <div class="warp-grid">${btns}</div>
   </div></div>`;
 }
@@ -1090,33 +1414,43 @@ function cardModalHTML(state) {
 
 function debtModalHTML(state, cur) {
   const { amount, creditor, reason } = state.pending;
-  let toWhom = '은행으로';
-  if (creditor === 'pot') toWhom = '회식비 적립금으로';
+  let toWhom = '🏦 은행';
+  if (creditor === 'pot') toWhom = '🍖 회식비 적립금';
   else if (creditor !== 'bank') {
     const c = findPlayer(state, creditor);
-    if (c) toWhom = `${c.avatar} ${esc(c.name)}에게`;
+    if (c) toWhom = `${c.avatar} ${esc(c.name)}`;
   }
   const owned = Object.keys(cur.props).map(Number).sort((a, b) => sellValue(b, cur.props[b]) - sellValue(a, cur.props[a]));
   const rows = owned.map((tile) => {
     const t = TILES[tile]; const lv = cur.props[tile];
-    return `<div class="sell-row"><i style="background:${GROUPS[t.g] ? GROUPS[t.g].color : '#C8CDD4'}"></i><span class="sr-name">${t.name}</span><span class="sr-meta">${lv}단계 ${LEVEL_NAMES[lv]}</span><span class="sr-val">+${won(sellValue(tile, lv))}</span><button type="button" data-act="sell" data-tile="${tile}">매각</button></div>`;
+    const bSell = lv >= 1 ? sellBuildingValue(tile, lv) : 0;
+    return `<div class="sell-row">
+      <i style="background:${GROUPS[t.g] ? GROUPS[t.g].color : '#C8CDD4'}"></i>
+      <div class="sr-main"><span class="sr-name">${t.name}</span><span class="sr-meta">${lvFull(lv)}</span></div>
+      <div class="sr-btns">
+        ${lv >= 1 ? `<button type="button" class="bsell" data-act="sell_building" data-tile="${tile}">건물만 +${won(bSell)}</button>` : ''}
+        <button type="button" data-act="sell" data-tile="${tile}">전체 +${won(sellValue(tile, lv))}</button>
+      </div>
+    </div>`;
   }).join('');
   const enough = cur.cash >= amount;
-  return `<div class="modal-overlay"><div class="modal">
+  const totalAll = owned.reduce((s, tile) => s + sellValue(tile, cur.props[tile]), 0);
+  return `<div class="modal-overlay"><div class="modal debt-modal">
     <div class="m-top"><span class="m-kicker">⚠️ 현금 부족</span></div>
     <div class="m-title">${esc(reason)} ${won(amount)}</div>
-    <p class="m-desc">${toWhom} 납부해야 해요. 내 상권을 팔아서 마련할 수 있어요. <b>매각가 = 자산가치의 80%</b>.</p>
-    <div class="m-info">
-      <div class="m-info-row"><span>낼 금액</span><b class="minus">-${won(amount)}</b></div>
-      <div class="m-info-row"><span>내 현금</span><b>${won(cur.cash)}</b></div>
-      <div class="m-info-row"><span>${enough ? '납부 가능!' : `부족분 ${won(amount - cur.cash)}`}</span><b></b></div>
+    <div class="chip-row">
+      <span class="mini-chip">→ ${toWhom}</span>
+      <span class="mini-chip">매각가 80%</span>
+      <span class="mini-chip">현금 ${won(cur.cash)}</span>
+      ${enough ? '' : `<span class="mini-chip due">부족 ${won(amount - cur.cash)}</span>`}
     </div>
-    <div class="sell-list">${rows || '<p class="m-note">가진 상권이 없어요.</p>'}</div>
+    ${loanBoxHTML(cur, Math.max(0, amount - cur.cash))}
+    <div class="sell-list">${rows || '<div class="sell-empty">보유 상권 없음</div>'}</div>
+    ${owned.length ? `<button class="m-btn ghost small sell-all-btn" type="button" data-act="sell_all">🏷️ 보유 상권 모두 매각 +${won(totalAll)}</button>` : ''}
     <div class="m-actions">
-      <button class="m-btn primary" type="button" data-act="debt_pay" ${enough ? '' : 'disabled'}>${won(amount)} 납부하기</button>
-      <button class="m-btn danger" type="button" data-act="bankrupt">💥 파산 선언</button>
+      <button class="m-btn primary" type="button" data-act="debt_pay" ${enough ? '' : 'disabled'}>${won(amount)} 납부</button>
+      <button class="m-btn danger" type="button" data-act="bankrupt">💥 파산</button>
     </div>
-    <p class="m-note">파산하면 내 상권과 현금이 전부 채권자에게 넘어가고 게임에서 탈락해요.</p>
   </div></div>`;
 }
 
@@ -1135,10 +1469,12 @@ function resultModalHTML(state, ctx) {
     if (isHost) {
       actions = `<div class="m-actions"><button class="m-btn primary" type="button" data-act="restart_online">🔁 같은 멤버로 다시 하기</button><button class="m-btn ghost" type="button" data-act="to_lobby">로비로 돌아가기</button></div>`;
     } else {
-      actions = `<div class="m-actions"><button class="m-btn ghost" type="button" data-act="to_lobby">로비로 돌아가기</button></div><p class="m-note">방장이 다시 시작하면 같은 멤버로 한 판 더 할 수 있어요.</p>`;
+      const watching = !state.players.some((p) => p.id === me);
+      actions = `<div class="m-actions"><button class="m-btn ghost" type="button" data-act="to_lobby">로비로 돌아가기</button></div>`
+        + `<div class="chip-row center"><span class="mini-chip">${watching ? '👀 관전 중 · 방장이 다시 시작하면 합류' : '방장만 다시 시작 가능'}</span></div>`;
     }
   } else {
-    actions = `<div class="m-actions row"><button class="m-btn ghost" type="button" data-act="to_lobby">로보로</button><button class="m-btn primary" type="button" data-act="again_local">🔁 한 판 더</button></div>`.replace('로보로', '로비로');
+    actions = `<div class="m-actions row"><button class="m-btn ghost" type="button" data-act="to_lobby">로비로</button><button class="m-btn primary" type="button" data-act="again_local">🔁 한 판 더</button></div>`;
   }
   return `<div class="modal-overlay"><div class="modal">
     <div class="result-hero">
@@ -1155,12 +1491,11 @@ function handModalHTML(cur) {
   const rc = cur.releaseCards || 0, sc = cur.skipToll || 0;
   return `<div class="modal-overlay" data-ui="bg"><div class="modal narrow">
     <div class="m-top"><span class="m-kicker">🎁 내 복지 카드</span><button class="m-close" type="button" data-ui="close">✕</button></div>
-    <div class="m-title">${esc(cur.name)}의 보유 카드</div>
-    <div class="m-info">
-      <div class="m-info-row"><span>🎫 야근 면제권</span><b>${rc}장</b></div>
-      <div class="m-info-row"><span>🎟️ 통행료 면제권</span><b>${sc}장</b></div>
+    <div class="m-title">${esc(cur.name)} 보유 카드</div>
+    <div class="hand-cards">
+      <div class="hand-card ${rc ? '' : 'zero'}"><span class="hc-ic">🎫</span><div><b>야근 면제권</b><span class="hc-kw">야근지옥 탈출</span></div><em class="hc-cnt">${rc}장</em></div>
+      <div class="hand-card ${sc ? '' : 'zero'}"><span class="hc-ic">🎟️</span><div><b>통행료 면제권</b><span class="hc-kw">통행료 면제</span></div><em class="hc-cnt">${sc}장</em></div>
     </div>
-    <p class="m-note">야근 면제권은 야근지옥에서 탈출할 때, 통행료 면제권은 상대 상권에 도착했을 때 쓸 수 있어요.</p>
     <div class="m-actions"><button class="m-btn ghost" type="button" data-ui="close">닫기</button></div>
   </div></div>`;
 }
@@ -1173,42 +1508,71 @@ function propertyModalHTML(state, ctx, idx) {
   if (t.kind === 'prop') {
     const g = GROUPS[t.g];
     const owner = tileOwner(state, idx);
-    const lv = owner ? owner.props[idx] : 0;
+    const hasOwner = !!owner;
+    const lv = hasOwner ? owner.props[idx] : 0;
     const mono = owner ? ownsGroup(state, owner, t.g) : false;
-    body += `<div class="m-title">${t.name} <span style="font-size:12px;font-weight:700;color:${g.color}">● ${g.name}</span></div>`;
-    body += `<div class="m-info">
-      <div class="m-info-row"><span>소유자</span><b>${owner ? `${owner.avatar} ${esc(owner.name)}` : '없음'}</b></div>
-      <div class="m-info-row"><span>단계</span><b>${owner ? `${lv}단계 ${LEVEL_NAMES[lv]}` : '-'}</b></div>
-      <div class="m-info-row"><span>상권 가격</span><b>${won(t.price)}</b></div>
-      ${owner ? `<div class="m-info-row"><span>자산 가치</span><b>${won(valueOf(idx, lv))}</b></div>
-      <div class="m-info-row"><span>통행료</span><b>${won(tollOf(idx, lv, mono))}${mono ? ' (독점 2배)' : ''}</b></div>` : `<div class="m-info-row"><span>매입가 (1단계)</span><b>${won(costOf(idx, 1))}</b></div>
-      <div class="m-info-row"><span>통행료 (1단계)</span><b>${won(tollOf(idx, 1, false))}</b></div>`}
-      ${owner && lv < 3 ? `<div class="m-info-row"><span>${lv + 1}단계 ${LEVEL_NAMES[lv + 1]} 건설비</span><b>${won(costOf(idx, lv + 1))}</b></div>` : ''}
-    </div>`;
-    if (owner && mine && owner.id === cur.id && !cur.bankrupt && (state.phase === 'idle' || state.phase === 'end') && state.status === 'playing') {
+    body += `<div class="m-title">${t.name} <span class="m-grp" style="margin-left:6px"><i style="background:${g.color}"></i>${g.name}</span></div>`;
+    body += `<div class="owner-row">${hasOwner
+      ? `<span class="owner-chip" style="--pc:${owner.color}"><span class="oc-ava">${owner.avatar}</span><b>${esc(owner.name)}</b></span><span class="lv-chip">${lvFull(lv)}</span>${mono ? '<span class="mono-chip">독점 ×2</span>' : ''}`
+      : '<span class="lv-chip none">주인 없음</span>'}</div>`;
+    body += `<div class="amount-cards">${hasOwner
+      ? `<div class="amt-card"><span>자산 가치</span><b>${won(valueOf(idx, lv))}</b></div><div class="amt-card"><span>통행료</span><b>${won(tollOf(idx, lv, mono))}</b></div>${lv < 3 ? `<div class="amt-card"><span>${lv + 1}단계 ${LEVEL_NAMES[lv + 1]}</span><b>${won(costOf(idx, lv + 1))}</b></div>` : ''}`
+      : `<div class="amt-card"><span>땅 매입가</span><b>${won(costOf(idx, 0))}</b></div><div class="amt-card"><span>땅 통행료</span><b>${won(tollOf(idx, 0, false))}</b></div><div class="amt-card"><span>독점 통행료</span><b>${won(tollOf(idx, 0, true))}</b></div>`}</div>`;
+    if (hasOwner && mine && cur && !cur.isAI && owner.id === cur.id && !cur.bankrupt && (state.phase === 'idle' || state.phase === 'end') && state.status === 'playing') {
       const cost = lv < 3 ? costOf(idx, lv + 1) : 0;
       body += `<div class="m-actions">
-        ${lv < 3 ? `<button class="m-btn yellow" type="button" data-property-build="${idx}" ${cur.cash >= cost ? '' : 'disabled'}>🏗️ ${lv + 1}단계 ${LEVEL_NAMES[lv + 1]} 건설 ${won(cost)}</button>` : '<p class="m-note">이미 3단계 본사 타워예요.</p>'}
-        <button class="m-btn ghost" type="button" data-property-sell="${idx}">🏷️ 매각 +${won(sellValue(idx, lv))}</button>
+        ${lv < 3 ? `<button class="m-btn yellow" type="button" data-property-build="${idx}" ${cur.cash >= cost ? '' : 'disabled'}>🏗️ ${lv + 1}단계 ${LEVEL_NAMES[lv + 1]} ${won(cost)}</button>` : ''}
+        ${lv >= 1 ? `<button class="m-btn ghost" type="button" data-property-sell-building="${idx}">🏗️ 건물만 매각 +${won(sellBuildingValue(idx, lv))}</button>` : ''}
+        <button class="m-btn ghost" type="button" data-property-sell="${idx}">🏷️ ${lv === 0 ? '땅 매각' : '상권 전체 매각'} +${won(sellValue(idx, lv))}</button>
       </div>`;
     }
   } else if (t.kind === 'corner') {
-    const desc = {
-      start: `출발 칸. 월급날을 지나거나 도착하면 월급 ${won(SALARY)}을 받아요.`,
-      overtime: `3턴 쉬는 칸. 내 차례에 더블을 굴리거나 보석금 ${won(JAIL_FINE)}, 야근 면제권으로 탈출해요.`,
-      dinner: `세금 납부와 복지 카드로 쌓인 회식비 적립금을 전부 받아요. 지금 적립금은 ${won(state.dinnerPot)}이에요.`,
-      train: '원하는 칸 하나를 골라 바로 이동해요. 도착한 칸의 효과가 바로 적용돼요.',
-    }[t.variant] || '';
-    body += `<div class="m-title">${t.emoji} ${t.name}</div><p class="m-desc">${desc}</p>`;
+    const chips = {
+      start: [`+${won(SALARY)}`, '월급날 통과·도착'],
+      overtime: ['3턴 휴식', `보석금 ${won(JAIL_FINE)}`, '야근 면제권'],
+      dinner: [`수령 ${won(state.dinnerPot)}`, '세금·카드 적립'],
+      train: ['원하는 칸 1곳', '즉시 이동'],
+    }[t.variant] || [];
+    body += `<div class="m-title">${t.emoji} ${t.name}</div><div class="chip-row">${chips.map((c) => `<span class="mini-chip">${c}</span>`).join('')}</div>`;
   } else if (t.kind === 'card') {
-    body += `<div class="m-title">🎁 복지 카드</div><p class="m-desc">도착하면 16종의 복지 카드 중 한 장을 뽑아요. 현금, 면제권, 이동 등 다양한 효과가 있어요.</p>`;
+    body += `<div class="m-title">🎁 복지 카드</div><div class="chip-row"><span class="mini-chip">16종 덱</span><span class="mini-chip">현금 · 면제권 · 이동</span></div>`;
   } else if (t.kind === 'tax') {
-    body += `<div class="m-title">🧾 세금 납부</div><p class="m-desc">보유 현금의 10%(최소 ${won(50)})를 냅니다. 낸 세금은 회식비 적립금에 쌓여, 회식비 칸에 먼저 도착한 사람이 가져가요. 지금 적립금은 ${won(state.dinnerPot)}이에요.</p>`;
+    body += `<div class="m-title">🧾 세금 납부</div><div class="chip-row"><span class="mini-chip">현금 10%</span><span class="mini-chip">최소 ${won(50)}</span><span class="mini-chip">→ 회식비 ${won(state.dinnerPot)}</span></div>`;
   }
   return `<div class="modal-overlay" data-ui="bg"><div class="modal narrow">
     <div class="m-top"><span class="m-kicker">칸 정보</span><button class="m-close" type="button" data-ui="close">✕</button></div>
     ${body}
     <div class="m-actions"><button class="m-btn ghost" type="button" data-ui="close">닫기</button></div>
+  </div></div>`;
+}
+
+function buildModalHTML(state, cur) {
+  // 내 땅·상권에 다시 도착 — 다음 단계(또는 원하는 단계) 건설 선택
+  const tile = state.pending.tile;
+  const t = TILES[tile];
+  const g = GROUPS[t.g];
+  const lv = cur.props[tile];
+  const opts = [];
+  for (let k = lv + 1; k <= 3; k++) {
+    let cost = 0;
+    for (let j = lv + 1; j <= k; j++) cost += costOf(tile, j);
+    opts.push({ k, cost, can: cur.cash >= cost });
+  }
+  return `<div class="modal-overlay"><div class="modal build-modal">
+    <div class="m-top"><span class="m-kicker">🏗️ 내 상권 도착</span><span class="m-grp"><i style="background:${g.color}"></i>${g.name}</span></div>
+    <div class="m-title">${lv === 0 ? '🏞️' : (lv === 1 ? '🏪' : (lv === 2 ? '🏬' : '🏢'))} ${t.name} <span class="m-grp" style="margin-left:6px">${lvFull(lv)}</span></div>
+    <div class="tier-row four">
+      <div class="tier-card ${lv === 0 ? 'on' : 'done'}"><span class="tc-lv">0단계</span><span class="tc-ic">🏞️</span><b>땅</b>${lv === 0 ? `<span class="tc-cost">${won(costOf(tile, 0))}</span>` : '<span class="tc-cost">보유</span>'}</div>
+      <div class="tier-card ${lv === 1 ? 'on' : (lv > 1 ? 'done' : '')}"><span class="tc-lv">1단계</span><span class="tc-ic">🏪</span><b>팝업 매대</b><span class="tc-cost">${lv < 1 ? '+' + won(costOf(tile, 1)) : (lv === 1 ? '현재' : '보유')}</span></div>
+      <div class="tier-card ${lv === 2 ? 'on' : (lv > 2 ? 'done' : '')}"><span class="tc-lv">2단계</span><span class="tc-ic">🏬</span><b>직영 매장</b><span class="tc-cost">${lv < 2 ? '+' + won(costOf(tile, 2)) : (lv === 2 ? '현재' : '보유')}</span></div>
+      <div class="tier-card ${lv === 3 ? 'on' : ''}"><span class="tc-lv">3단계</span><span class="tc-ic">🏢</span><b>본사 타워</b><span class="tc-cost">${lv < 3 ? '+' + won(costOf(tile, 3)) : '현재'}</span></div>
+    </div>
+    ${cashLineHTML(cur, !opts.some((o) => o.can))}
+    ${loanBoxHTML(cur, Math.max(0, costOf(tile, lv + 1) - cur.cash))}
+    <div class="m-actions">
+      ${opts.map((o) => `<button class="m-btn ${o.k === lv + 1 ? 'primary' : 'yellow'}" type="button" data-act="build_to" data-level="${o.k}" ${o.can ? '' : 'disabled'}>🏗️ ${o.k}단계 ${LEVEL_NAMES[o.k]} ${won(o.cost)}</button>`).join('')}
+      <button class="m-btn ghost" type="button" data-act="build_pass">건너뛰기</button>
+    </div>
   </div></div>`;
 }
 
@@ -1218,9 +1582,10 @@ function openPropertyModal(idx) {
 }
 
 // ── 메인 렌더 ────────────────────────────────────────────
-function renderGame() {
-  const ctx = activeGame(); if (!ctx) return;
-  const { state, online, room } = ctx;
+// paintGame — 현재 상태(+연출 프레임)를 그린다. 모달·후속 스케줄은 renderGame 이 담당.
+function paintGame(ctx) {
+  const { online, room } = ctx;
+  const state = viewGameState(ctx.state);
   const view = $('#view-game');
   view.classList.toggle('no-chat', !online);
   const cur = currentPlayer(state);
@@ -1240,6 +1605,10 @@ function renderGame() {
   $('#logPC').innerHTML = logsHTML(state, 14, 'row');
   $('#plMeta').textContent = `${state.players.length}명 참가`;
 
+  // 관전자 배지 (진행 중인 방에 관전자로 합류한 경우)
+  const spec = online && state.players && !state.players.some((p) => p.id === ctx.myId);
+  const specBar = $('#specBar'); if (specBar) specBar.classList.toggle('hidden', !spec);
+
   if (online) {
     renderInvitePanel(room);
     renderChat(room);
@@ -1247,19 +1616,36 @@ function renderGame() {
     $('#infoBody').innerHTML = infoBodyHTML(state);
     $('#infoMeta').textContent = mode.short;
   }
+  renderFx();
+}
+
+function renderGame() {
+  const ctx = activeGame(); if (!ctx) return;
+  const st = ctx.state;
+  if (!st.rollSeq && !st.lastRoll) ANIM.lastRollSeq = 0;
+  if (ANIM.busy) return; // 연출이 끝나면 renderGame 이 다시 불린다
+  if (st.status === 'playing' && st.lastRoll && st.lastRoll.seq !== ANIM.lastRollSeq) {
+    ANIM.lastRollSeq = st.lastRoll.seq;
+    playRollAnimation(ctx, st.lastRoll);
+    return;
+  }
+  paintGame(ctx);
   renderDecision(ctx);
+  scheduleFollowUps(ctx);
 }
 
 function infoBodyHTML(state) {
   const mode = MODES[state.mode];
-  return `<h4>${mode.icon} ${mode.name}</h4><p>${mode.desc}</p>
-    <h4>진행 중</h4><p>턴 <b>${state.turnCount}</b>${state.mode === 'speed15' ? ` / ${SPEED_TURNS}` : ''} · 참가 <b>${state.players.length}</b>명</p>
-    <h4>규칙 요약</h4>
-    <p>주사위 2개를 굴려 나온 합만큼 이동하고, <b>더블</b>이면 한 번 더 굴립니다. <b>3연속 더블</b>은 야근지옥행.</p>
-    <p>매입 <b>가격의 50%</b>(1단계) → 2단계 <b>+50%</b> → 3단계 <b>+100%</b>.</p>
-    <p>통행료 1단계 <b>20%</b> · 2단계 <b>32%</b> · 3단계 <b>50%</b>, 같은 색 그룹 <b>독점 시 2배</b>.</p>
-    <p>인수 <b>자산가치 × 1.5</b> · 매각 <b>자산가치 × 80%</b> · 월급 <b>${won(SALARY)}</b> · 보석금 <b>${won(JAIL_FINE)}</b>.</p>
-    <p>보드에서 <b>내 상권 칸을 누르면</b> 건설하거나 매각할 수 있어요.</p>`;
+  const chips = [
+    ['시작', won(START_CASH)],
+    ['월급', won(SALARY)],
+    ['땅 통행료', '10%'],
+    ['독점 통행료', '×2'],
+    ['매각', '80%'],
+    ['은행 대출', '1회 자유'],
+  ];
+  return `<div class="rule-chips">${chips.map(([k, v]) => `<span class="rule-chip"><em>${k}</em><b>${v}</b></span>`).join('')}</div>
+    <div class="rule-now"><span>${mode.icon} ${mode.short}</span><span>턴 <b>${state.turnCount}</b>${state.mode === 'speed15' ? `/${SPEED_TURNS}` : ''} · ${state.players.length}명</span></div>`;
 }
 
 // ═════════════════════════════════════════════════════════
@@ -1272,6 +1658,7 @@ function sendRoom(obj) {
 }
 
 function act(action) {
+  if (ANIM.busy) return;
   const ctx = activeGame(); if (!ctx) return;
   if (ctx.online) { sendRoom({ t: 'action', action }); return; }
   const st = S.local.state; const cur = currentPlayer(st);
@@ -1280,7 +1667,6 @@ function act(action) {
   const res = applyAction(st, cur.id, action);
   if (!res.ok) { toast(res.error || '할 수 없는 동작이에요.'); return; }
   renderGame();
-  maybeAI();
 }
 
 function actFromUI(action) {
@@ -1422,6 +1808,8 @@ function bindEvents() {
   });
   $('#wrQr').addEventListener('click', () => openInviteModal('qr'));
   $('#wrStart').addEventListener('click', () => { sendRoom({ t: 'start' }); });
+  const wrAddAi = $('#wrAddAi'); if (wrAddAi) wrAddAi.addEventListener('click', () => sendRoom({ t: 'add_ai' }));
+  const wrRemoveAi = $('#wrRemoveAi'); if (wrRemoveAi) wrRemoveAi.addEventListener('click', () => sendRoom({ t: 'remove_ai' }));
   $('#btnRoomLeaveTop').addEventListener('click', () => {
     if (S.online.room) sendRoom({ t: 'leave' });
     leaveRoomToLobby();
@@ -1497,7 +1885,13 @@ function bindEvents() {
       const idx = Number(pb.dataset.propertyBuild);
       closeModal();
       act({ type: 'build', tile: idx });
-      renderGame();
+      return;
+    }
+    const psb = e.target.closest('[data-property-sell-building]');
+    if (psb) {
+      const idx = Number(psb.dataset.propertySellBuilding);
+      closeModal();
+      act({ type: 'sell_building', tile: idx });
       return;
     }
     const ps = e.target.closest('[data-property-sell]');
@@ -1505,7 +1899,36 @@ function bindEvents() {
       const idx = Number(ps.dataset.propertySell);
       closeModal();
       act({ type: 'sell', tile: idx });
-      renderGame();
+      return;
+    }
+    const lo = e.target.closest('[data-loan-open]');
+    if (lo) { openLoanModal(); return; }
+    const ladd = e.target.closest('[data-loan-add]');
+    if (ladd) {
+      const box = ladd.closest('[data-loan-box]');
+      const inp = box && box.querySelector('.lb-num');
+      if (inp) {
+        const curV = Math.max(0, Number(inp.value.replace(/\D/g, '')) || 0);
+        const next = Math.min(LOAN_MAX, curV + Number(ladd.dataset.loanAdd));
+        inp.value = String(next);
+        const go = box.querySelector('[data-loan-go]');
+        if (go) go.textContent = `🏦 ${won(next)} 대출받기`;
+      }
+      return;
+    }
+    const lgo = e.target.closest('[data-loan-go]');
+    if (lgo) {
+      const box = lgo.closest('[data-loan-box]');
+      const inp = box && box.querySelector('.lb-num');
+      const amt = Number((inp ? inp.value : '').replace(/\D/g, ''));
+      if (!Number.isFinite(amt) || amt < LOAN_MIN || amt > LOAN_MAX) {
+        toast(`대출 금액은 ${LOAN_MIN}만~${LOAN_MAX}만 사이로 입력해 주세요.`);
+        if (inp) inp.focus();
+        return;
+      }
+      const inRoot = !!lgo.closest('#modalRoot');
+      if (inRoot) closeModal();
+      act({ type: 'loan_take', amount: amt });
       return;
     }
     const btn = e.target.closest('[data-act]');
@@ -1527,6 +1950,8 @@ function bindEvents() {
       }
       if (name === 'warp') { act({ type: 'warp', tile: Number(btn.dataset.tile) }); return; }
       if (name === 'sell') { act({ type: 'sell', tile: Number(btn.dataset.tile) }); return; }
+      if (name === 'sell_building') { act({ type: 'sell_building', tile: Number(btn.dataset.tile) }); return; }
+      if (name === 'build_to') { act({ type: 'build_to', level: Number(btn.dataset.level) }); return; }
       if (ctx.online) {
         // 연타 방지: 서버 응답이 오면 다시 그려진다
         if (btn.dataset.busy === '1') return;
@@ -1535,6 +1960,19 @@ function bindEvents() {
       }
       act({ type: name });
       return;
+    }
+  });
+
+  // 대출 금액 입력 (숫자만 · 버튼 라벨 갱신)
+  document.addEventListener('input', (e) => {
+    const inp = e.target.closest && e.target.closest('.lb-num');
+    if (!inp) return;
+    inp.value = inp.value.replace(/\D/g, '').slice(0, 4);
+    const box = inp.closest('[data-loan-box]');
+    const go = box && box.querySelector('[data-loan-go]');
+    if (go) {
+      const n = Number(inp.value || 0);
+      go.textContent = `🏦 ${n > 0 ? won(n) : '금액 입력'} 대출받기`;
     }
   });
 
@@ -1595,10 +2033,12 @@ function init() {
 }
 
 window.AppFacMarble = {
-  version: '1.0.0',
+  version: '1.1.0',
   state: () => { const c = activeGame(); return c ? c.state : null; },
   profile: () => S.profile,
   api: API,
+  anim: () => ({ busy: ANIM.busy, stage: ANIM.stage, rolling: ANIM.rolling, highlight: ANIM.highlight }),
+  refresh: () => { renderGame(); },
 };
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

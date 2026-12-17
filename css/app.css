@@ -733,3 +733,151 @@ button { -webkit-tap-highlight-color: transparent; }
 #board .token.cur { box-shadow: 0 0 0 1.5px var(--tc, #3182F6), 0 0 0 3px rgba(49, 130, 246, .55); z-index: 3; }
 #view-game:not(.no-chat) .info-panel { display: none !important; }
 #view-game.no-chat .chat-panel, #view-game.no-chat .invite-panel { display: none !important; }
+
+/* ══════════════════ 연출 (주사위 · 배지 · 이동 · 도착 강조) ══════════════════ */
+#boardFx { position: absolute; inset: 0; pointer-events: none; z-index: 7; }
+#fxBadge, #fxNotice, #fxFloats { position: absolute; inset: 0; }
+#fxBadge { display: flex; align-items: center; justify-content: center; }
+.roll-badge { display: flex; flex-direction: column; align-items: center; gap: 2px; background: rgba(25, 31, 40, .93); color: #fff; border-radius: calc(var(--bw) * .045); padding: calc(var(--bw) * .024) calc(var(--bw) * .05); box-shadow: 0 12px 30px rgba(15, 23, 42, .38); animation: badgePop .42s cubic-bezier(.2, 1.5, .4, 1) both; white-space: nowrap; line-height: 1.1; }
+.roll-badge .rb-main { display: flex; align-items: center; gap: calc(var(--bw) * .014); font-size: calc(var(--bw) * .06); font-weight: 850; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+.roll-badge .rb-em { font-size: calc(var(--bw) * .068); line-height: 1; }
+.roll-badge b { color: #FFE36A; font-weight: 900; }
+.roll-badge.double { background: linear-gradient(180deg, #FF7A1A, #E5484D); box-shadow: 0 12px 30px rgba(229, 72, 77, .4); }
+.roll-badge .rb-note { font-size: calc(var(--bw) * .028); font-weight: 750; opacity: .92; letter-spacing: -.02em; }
+@keyframes badgePop { 0% { opacity: 0; transform: scale(.35); } 60% { opacity: 1; transform: scale(1.1); } 100% { opacity: 1; transform: scale(1); } }
+.center-notice { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: #FFE36A; color: #4A3200; font-size: calc(var(--bw) * .04); font-weight: 900; letter-spacing: -.03em; padding: calc(var(--bw) * .018) calc(var(--bw) * .04); border-radius: 999px; box-shadow: 0 6px 16px rgba(231, 184, 0, .35); animation: noticePop .3s ease-out both; white-space: nowrap; }
+@keyframes noticePop { 0% { opacity: 0; transform: translate(-50%, -50%) scale(.7); } 100% { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
+.salary-pop { position: absolute; transform: translate(-50%, -100%); font-size: calc(var(--bw) * .036); font-weight: 900; color: #0B7A54; background: #E6F8EF; border: 1.5px solid #9FE3C4; padding: 2px 8px; border-radius: 999px; white-space: nowrap; box-shadow: 0 4px 10px rgba(11, 122, 84, .22); animation: salaryUp .95s ease-out both; }
+@keyframes salaryUp { 0% { opacity: 0; transform: translate(-50%, -60%) scale(.7); } 18% { opacity: 1; transform: translate(-50%, -110%) scale(1.06); } 100% { opacity: 0; transform: translate(-50%, -260%) scale(1); } }
+@keyframes dieRoll { 0% { transform: rotate(0deg) scale(1); } 25% { transform: rotate(-16deg) scale(1.1); } 50% { transform: rotate(14deg) scale(.94); } 75% { transform: rotate(-9deg) scale(1.06); } 100% { transform: rotate(0deg) scale(1); } }
+.die.rolling { animation: dieRoll .24s linear infinite; }
+@keyframes dieSettle { 0% { transform: scale(1.22); } 55% { transform: scale(.93); } 100% { transform: scale(1); } }
+.die.settle { animation: dieSettle .26s ease-out; }
+@keyframes tokenHop { 0% { transform: translateY(0) scale(1); } 45% { transform: translateY(-42%) scale(1.2); } 100% { transform: translateY(0) scale(1); } }
+.token.hop { animation: tokenHop .13s ease-out; z-index: 4; }
+@keyframes tileFlash { 0% { transform: scale(1); filter: brightness(1); } 35% { transform: scale(1.1); filter: brightness(1.2); } 100% { transform: scale(1); filter: brightness(1); } }
+#board .tile.arrived { z-index: 3; outline: 3px solid #FFC400; outline-offset: -1.5px; animation: tileFlash .5s ease-out both; }
+
+/* 모바일 중앙 하위 버튼 (복지 카드 + 대출/상환) */
+.center-subrow { display: flex; gap: 5px; width: 100%; }
+.center-subrow .card-btn { flex: 1; width: auto; min-width: 0; }
+.loan-btn { flex: 1; min-width: 0; border-radius: 9px; background: #EEF4FF; border: 1.5px solid #CFE0FF; color: var(--blue-dark); font-size: 10.5px; font-weight: 800; letter-spacing: -.03em; display: flex; align-items: center; justify-content: center; gap: 3px; white-space: nowrap; padding: 0 4px; }
+.loan-btn.repay { background: #FFF4E5; border-color: #FFD9A8; color: #9A5200; }
+.loan-btn:disabled { opacity: .45; }
+.loan-btn .cnt { font-size: 8.5px; font-weight: 800; background: #FFE7BF; color: #9A5200; padding: 1px 4px; border-radius: 4px; }
+.center-m .loan-btn { height: 28px; }
+.center-m .loan-btn .cnt { font-size: 8px; }
+.center-pc .cp-actions .roll-btn { flex: 1.15; }
+.center-pc .cp-actions .card-btn { flex: .95; font-size: 13px; }
+.center-pc .cp-actions .loan-btn { flex: 1; height: 56px; font-size: 12px; border-radius: 15px; gap: 4px; }
+.center-pc .cp-actions .loan-btn .cnt { font-size: 9.5px; padding: 2px 5px; border-radius: 6px; }
+.ploan { margin-left: 4px; font-size: 8.8px; font-weight: 800; color: #9A5200; background: #FFF1D6; padding: 1px 5px; border-radius: 5px; letter-spacing: -.02em; }
+.badge-loan { font-size: 9px; font-weight: 800; color: #9A5200; background: #FFE7BF; padding: 1.5px 5px; border-radius: 5px; }
+
+/* ══════════════════ 다이어트 모달 · 칩 ══════════════════ */
+.m-grp { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 800; color: var(--sub); background: #F2F4F6; border-radius: 999px; padding: 3px 8px; white-space: nowrap; }
+.m-grp i { width: 8px; height: 8px; border-radius: 2.5px; display: inline-block; }
+.tier-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; }
+.tier-card { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 9px 4px 8px; border-radius: 12px; background: #F7F8FA; border: 1.5px solid var(--line-soft); text-align: center; min-width: 0; }
+.tier-card.on { background: #FFF9E6; border-color: #F0D98A; }
+.tier-card .tc-lv { font-size: 9.5px; font-weight: 800; color: var(--muted); letter-spacing: -.02em; }
+.tier-card .tc-ic { font-size: 20px; line-height: 1.15; }
+.tier-card b { font-size: 11px; font-weight: 800; letter-spacing: -.04em; color: var(--sub); white-space: nowrap; }
+.tier-card .tc-cost { font-size: 12.5px; font-weight: 850; color: var(--ink); letter-spacing: -.03em; margin-top: 2px; white-space: nowrap; }
+.tier-card.on .tc-cost { color: #B45000; }
+.toll-chips { display: flex; gap: 6px; margin-top: 8px; }
+.toll-chip { flex: 1; display: flex; align-items: center; justify-content: center; gap: 4px; height: 34px; border-radius: 10px; background: #F2F4F6; font-size: 10.5px; font-weight: 700; color: var(--sub); letter-spacing: -.03em; white-space: nowrap; }
+.toll-chip b { font-size: 12.5px; font-weight: 850; color: var(--ink); }
+.toll-chip.mono { background: #FFEBD6; color: #B45000; }
+.toll-chip.mono b { color: #B45000; }
+.cash-line { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; padding: 0 2px; font-size: 11.5px; font-weight: 700; color: var(--muted); letter-spacing: -.02em; }
+.cash-line b { font-size: 13.5px; font-weight: 850; color: var(--ink); }
+.cash-line.short b { color: #B42318; }
+.owner-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.owner-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px 3px 4px; border-radius: 999px; background: color-mix(in srgb, var(--pc) 13%, #FFFFFF); font-size: 11.5px; font-weight: 800; letter-spacing: -.02em; color: var(--ink); }
+.owner-chip .oc-ava { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: #FFFFFF; box-shadow: inset 0 0 0 1.3px color-mix(in srgb, var(--pc) 45%, #FFFFFF); }
+.lv-chip { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 999px; background: #E7F0FF; color: var(--blue-dark); font-size: 10.5px; font-weight: 800; letter-spacing: -.02em; white-space: nowrap; }
+.lv-chip.none { background: #F2F4F6; color: var(--muted); }
+.mono-chip { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 999px; background: #FFEBD6; color: #B45000; font-size: 10.5px; font-weight: 850; letter-spacing: -.02em; white-space: nowrap; }
+.amount-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 6px; margin-top: 10px; }
+.amt-card { background: #F7F8FA; border: 1px solid var(--line-soft); border-radius: 12px; padding: 8px 8px 7px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.amt-card span { font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: -.02em; white-space: nowrap; }
+.amt-card b { font-size: 15px; font-weight: 850; color: var(--ink); letter-spacing: -.035em; white-space: nowrap; }
+.amt-card.due { background: #FFF4F2; border-color: #FBDBD6; }
+.amt-card.due span { color: #B42318; }
+.amt-card.due b { color: #B42318; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.chip-row.center { justify-content: center; }
+.mini-chip { display: inline-flex; align-items: center; height: 26px; padding: 0 9px; border-radius: 999px; background: #F2F4F6; color: var(--sub); font-size: 10.5px; font-weight: 750; letter-spacing: -.03em; white-space: nowrap; }
+.mini-chip.due { background: #FFF4F2; color: #B42318; }
+.hand-cards { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.hand-card { display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 12px; background: #FFF9E6; border: 1.5px solid #F0DC96; }
+.hand-card.zero { background: #F7F8FA; border-color: var(--line-soft); opacity: .65; }
+.hand-card .hc-ic { font-size: 20px; line-height: 1; flex: none; }
+.hand-card > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.hand-card b { font-size: 12.5px; font-weight: 800; color: var(--ink); letter-spacing: -.02em; white-space: nowrap; }
+.hand-card .hc-kw { font-size: 10px; font-weight: 700; color: #8A6A00; letter-spacing: -.02em; white-space: nowrap; }
+.hand-card .hc-cnt { margin-left: auto; font-size: 14px; font-weight: 850; font-style: normal; color: var(--ink); white-space: nowrap; }
+.rule-chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.rule-chip { display: flex; flex-direction: column; gap: 1px; padding: 7px 8px; border-radius: 10px; background: #F7F8FA; border: 1px solid var(--line-soft); min-width: 0; }
+.rule-chip em { font-style: normal; font-size: 9.5px; font-weight: 700; color: var(--muted); letter-spacing: -.02em; white-space: nowrap; }
+.rule-chip b { font-size: 12.5px; font-weight: 850; color: var(--ink); letter-spacing: -.03em; white-space: nowrap; }
+.rule-now { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 8px; font-size: 10.5px; font-weight: 700; color: var(--sub); letter-spacing: -.02em; white-space: nowrap; }
+.rule-now b { color: var(--blue-dark); font-weight: 850; }
+
+/* 매각(현금 부족) 모달 재구성 */
+.sell-row { align-items: center; }
+.sell-row .sr-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.sell-row .sr-btns { margin-left: auto; display: flex; gap: 4px; flex: none; }
+.sell-row .sr-btns button { height: 28px; padding: 0 7px; border-radius: 8px; background: var(--blue-weak); color: var(--blue-dark); font-size: 10px; font-weight: 800; white-space: nowrap; }
+.sell-row .sr-btns button.bsell { background: #FFF1B8; color: #6E4F00; }
+.sell-empty { font-size: 11.5px; font-weight: 700; color: var(--muted); text-align: center; padding: 10px 0; }
+.sell-all-btn { margin-top: 8px; width: 100%; }
+.debt-modal .m-actions .m-btn .cnt { font-size: 10px; font-weight: 800; background: rgba(122, 90, 0, .12); padding: 2px 6px; border-radius: 6px; }
+
+/* ══════════════════ 로비 게임 방법 요약 ══════════════════ */
+.guide-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.g-card { background: #F7F8FA; border-radius: 12px; padding: 9px 5px 8px; display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; min-width: 0; }
+.g-card .g-ic { font-size: 20px; line-height: 1.1; }
+.g-card b { font-size: 11.5px; font-weight: 800; letter-spacing: -.045em; white-space: nowrap; }
+.g-card .g-chips { display: flex; flex-direction: column; gap: 3px; width: 100%; }
+.g-card .g-chips span { font-size: 9.5px; font-weight: 700; color: var(--sub); background: #FFFFFF; border: 1px solid var(--line-soft); border-radius: 6px; padding: 2px 3px; white-space: nowrap; letter-spacing: -.04em; }
+.guide-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.g-chip { font-size: 10.5px; font-weight: 700; color: var(--sub); background: #F2F4F6; border-radius: 999px; padding: 4px 8px; letter-spacing: -.03em; white-space: nowrap; }
+.guide-more { margin-top: 8px; }
+.guide-more summary { font-size: 11.5px; font-weight: 800; color: var(--blue-dark); cursor: pointer; padding: 7px 0 2px; letter-spacing: -.02em; }
+.guide-more .guide-faq { padding-top: 2px; }
+
+/* 대기실 AI 추가 · 관전 배지 */
+.wr-ai-ctrls { display: flex; gap: 6px; margin-top: 8px; }
+.wr-ai-btn { flex: 1; height: 36px; border-radius: 10px; border: 1.5px solid #CFE0FF; background: #F3F8FF; color: var(--blue-dark); font-size: 12px; font-weight: 800; letter-spacing: -.02em; }
+.wr-ai-btn:disabled { opacity: .4; }
+.wr-ai { font-size: 8.5px; font-weight: 800; color: #FFFFFF; background: #6B7280; padding: 1.5px 5px; border-radius: 5px; }
+.spec-bar { position: absolute; left: 50%; top: 60px; transform: translateX(-50%); z-index: 40; pointer-events: none; padding: 7px 12px; border-radius: 999px; background: #FFF1D6; border: 1.5px solid #FFD9A8; color: #9A5200; font-size: 11.5px; font-weight: 850; letter-spacing: -.02em; text-align: center; white-space: nowrap; box-shadow: 0 6px 16px rgba(154, 82, 0, .18); }
+.game-app { position: relative; }
+@media (min-width: 980px) { .spec-bar { top: 66px; font-size: 12.5px; } }
+
+/* 0~3단계 4칸 건물 카드 */
+.tier-row.four { grid-template-columns: repeat(4, 1fr); gap: 5px; }
+.tier-row.four .tier-card { padding: 8px 2px 7px; }
+.tier-row.four .tier-card b { font-size: 10px; letter-spacing: -.05em; }
+.tier-row.four .tier-card .tc-cost { font-size: 11px; }
+.tier-card.done { opacity: .55; }
+.tier-card.done .tc-cost { color: var(--muted); }
+.buy-modal .m-actions, .build-modal .m-actions { gap: 6px; }
+.build-modal .m-actions .m-btn { height: 44px; font-size: 13.5px; }
+.loan-in-modal { width: 100%; margin-top: 10px; height: 40px; font-size: 12.5px; border-radius: 11px; box-shadow: none; }
+.loan-in-modal .cnt { font-size: 10px; font-weight: 800; background: rgba(122, 90, 0, .12); padding: 2px 6px; border-radius: 6px; }
+
+/* 금액 입력형 대출 상자 */
+.loan-box { margin-top: 10px; padding: 9px 10px 10px; border-radius: 13px; background: #FFF9E6; border: 1.5px solid #F0D98A; }
+.lb-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+.lb-title { font-size: 11.5px; font-weight: 850; color: #6B5200; letter-spacing: -.02em; white-space: nowrap; }
+.lb-sub { font-size: 9.5px; font-weight: 700; color: #9A7B1A; letter-spacing: -.02em; white-space: nowrap; }
+.lb-row { display: flex; align-items: center; gap: 5px; }
+.lb-input { flex: 1; min-width: 0; display: flex; align-items: center; height: 34px; border-radius: 9px; background: #FFFFFF; border: 1.5px solid #E7C96A; padding: 0 4px 0 8px; }
+.lb-input input { flex: 1; min-width: 0; width: 100%; border: 0; outline: none; background: transparent; font-size: 15px; font-weight: 850; color: var(--ink); text-align: right; letter-spacing: -.02em; font-variant-numeric: tabular-nums; padding: 0; }
+.lb-unit { flex: none; font-size: 11.5px; font-weight: 800; color: #8A6A00; padding-left: 3px; }
+.lb-quick { flex: none; height: 34px; padding: 0 6px; border-radius: 9px; background: #FFFFFF; border: 1.5px solid #E7C96A; color: #6B5200; font-size: 10px; font-weight: 800; letter-spacing: -.03em; white-space: nowrap; }
+.lb-go { width: 100%; height: 38px; margin-top: 7px; border-radius: 10px; font-size: 12.5px; box-shadow: none; }
+.loan-active { margin-top: 10px; display: flex; align-items: center; justify-content: space-between; padding: 8px 11px; border-radius: 11px; background: #FFF4E5; border: 1.5px solid #FFD9A8; color: #9A5200; font-size: 11px; font-weight: 800; letter-spacing: -.02em; white-space: nowrap; }
